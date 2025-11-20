@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Квітковий Магазин</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+    <header>
+        <h1>Квітковий Магазин</h1>
+        <nav>
+            <a href="track.html" class="button-nav">Відстежити замовлення</a>
+            
+            <a href="login.html" class="button-nav">Вхід для співробітників</a>
+            <a href="dashboard.html" class="button-nav">Панель керування</a>
+        </nav>
+    </header>
+
+    <main>
+        <h2>Наш Асортимент (в наявності)</h2>
+        <div id="flowers-container">
+            <p>Завантаження квітів...</p>
+        </div>
+    </main>
+    
+    <script src="js/api.js"></script>
+    <script src="js/auth.js"></script>
+    <script>
+        // Загружаем цветы при открытии главной страницы
+        document.addEventListener("DOMContentLoaded", () => {
+            loadPublicFlowers();
+        });
+    </script>
+</body>
+</html>

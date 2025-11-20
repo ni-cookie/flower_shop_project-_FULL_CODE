@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <title>Відстеження замовлення</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body class="login-page">
+    <main>
+        <h2>Відстежити замовлення</h2>
+        <form id="track-form">
+            <input type="number" id="order-id-input" placeholder="Введіть ID замовлення" required>
+            <button type="submit">Знайти</button>
+        </form>
+        
+        <div id="order-details-container" class="hidden">
+            </div>
+
+        <div id="track-error" class="error hidden"></div>
+        <a href="index.html">На головну</a>
+    </main>
+
+    <script src="js/api.js"></script>
+    <script src="js/track.js"></script>
+</body>
+</html>

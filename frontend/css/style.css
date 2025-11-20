@@ -1,0 +1,260 @@
+/* --- Общие стили --- */
+body {
+    font-family: Arial, sans-serif;
+    margin: 0;
+    background-color: #f4f4f4;
+    color: #333;
+}
+
+header {
+    background-color: #088178;
+    color: white;
+    padding: 15px 30px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.1);
+}
+
+header h1 {
+    margin: 0;
+    font-size: 24px;
+}
+
+main {
+    max-width: 1200px;
+    margin: 20px auto;
+    padding: 20px;
+    background-color: white;
+    box-shadow: 0 0 10px rgba(0, 0, 0, 0.05);
+}
+
+.button-nav,
+button {
+    background-color: #088178;
+    color: white;
+    border: none;
+    padding: 10px 15px;
+    text-decoration: none;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 16px;
+    margin-left: 10px;
+}
+
+.button-nav:hover,
+button:hover {
+    background-color: #066a63;
+}
+
+.button-danger {
+    background-color: #d9534f;
+}
+
+.button-danger:hover {
+    background-color: #c9302c;
+}
+
+/* --- Стили для index.html --- */
+#flowers-container {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 20px;
+}
+
+.flower-card {
+    border: 1px solid #ddd;
+    padding: 15px;
+    border-radius: 5px;
+    background-color: #fafafa;
+}
+
+.flower-card h3 {
+    margin-top: 0;
+    color: #088178;
+}
+
+/* --- Стили для login.html --- */
+.login-page {
+    background-color: #e0f0e9;
+}
+
+.login-page main {
+    max-width: 400px;
+    margin-top: 100px;
+    text-align: center;
+}
+
+form {
+    display: flex;
+    flex-direction: column;
+    gap: 15px;
+    margin-bottom: 20px;
+}
+
+input[type="email"],
+input[type="password"],
+input[type="number"],
+input[type="text"] {
+    padding: 12px;
+    font-size: 16px;
+    border: 1px solid #ccc;
+    border-radius: 4px;
+}
+
+.error {
+    color: red;
+    font-weight: bold;
+}
+
+.hidden {
+    display: none;
+}
+
+/* --- Стили для dashboard.html --- */
+#user-info-container {
+    font-size: 16px;
+}
+
+#user-info-container span {
+    margin-right: 15px;
+}
+
+.dashboard-panel {
+    border: 1px solid #088178;
+    border-radius: 5px;
+    margin-top: 20px;
+}
+
+.dashboard-panel h2 {
+    background-color: #088178;
+    color: white;
+    padding: 15px;
+    margin: 0;
+    font-size: 20px;
+}
+
+.panel-content {
+    padding: 20px;
+}
+
+table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 20px;
+}
+
+th,
+td {
+    border: 1px solid #ddd;
+    padding: 12px;
+    text-align: left;
+}
+
+th {
+    background-color: #f2f2f2;
+}
+
+tr:nth-child(even) {
+    background-color: #f9f9f9;
+}
+
+/* --- Стилі для вкладок (Tabs) --- */
+.tabs-nav {
+    border-bottom: 2px solid #088178;
+    margin-bottom: 20px;
+    display: flex;
+}
+
+.tab-button {
+    padding: 10px 20px;
+    cursor: pointer;
+    background-color: #f4f4f4;
+    border: 1px solid #ddd;
+    border-bottom: none;
+    margin-right: 5px;
+    border-radius: 5px 5px 0 0;
+    font-size: 16px;
+}
+
+.tab-button.active {
+    background-color: #088178;
+    color: white;
+    border-color: #088178;
+}
+
+.tab-content {
+    display: none;
+    /* Вкладки приховані за замовчуванням */
+}
+
+.tab-content.active {
+    display: block;
+    /* Активна вкладка видима */
+}
+
+/* Форма для створення/редагування */
+.crud-form {
+    padding: 20px;
+    background-color: #f9f9f9;
+    border: 1px solid #ddd;
+    border-radius: 5px;
+    margin-top: 20px;
+}
+
+.crud-form h3 {
+    margin-top: 0;
+}
+
+.crud-form form {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 15px;
+    max-width: none;
+}
+
+.crud-form .form-group {
+    display: flex;
+    flex-direction: column;
+}
+
+.crud-form label {
+    margin-bottom: 5px;
+    font-weight: bold;
+}
+
+.crud-form .full-width {
+    grid-column: 1 / -1;
+    /* Повна ширина */
+}
+
+.crud-form button {
+    width: 200px;
+    justify-self: start;
+}
+
+/* --- Стилі для полів вводу в таблицях --- */
+table input[type="text"],
+table input[type="email"],
+table input[type="number"],
+table select {
+    width: 100%;
+    padding: 5px;
+    border: 1px solid #ddd;
+    border-radius: 4px;
+    box-sizing: border-box;
+    /* Важливо, щоб padding не ламав ширину */
+}
+
+table input:focus,
+table select:focus {
+    border-color: #088178;
+    outline: none;
+    box-shadow: 0 0 5px rgba(8, 129, 120, 0.3);
+}
+
+.note {
+    font-size: 12px;
+    color: #555;
+    margin-top: 10px;
+}

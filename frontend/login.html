@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <title>Вхід - Квітковий Магазин</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body class="login-page">
+    <main>
+        <h2>Вхід для співробітників та постачальників</h2>
+        <form id="login-form">
+            <input type="text" id="login-username" placeholder="Email (працівник) або Телефон (постачальник)" required>
+            <input type="password" id="login-password" placeholder="Пароль (Qwerty123)" required>
+            <button type="submit">Увійти</button>
+        </form>
+        <div id="login-error" class="error hidden"></div>
+        <a href="index.html">На головну</a>
+    </main>
+
+    <script src="js/api.js"></script>
+    <script src="js/auth.js"></script>
+</body>
+</html>
