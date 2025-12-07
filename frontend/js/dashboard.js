@@ -301,23 +301,36 @@ async function loadManagerAllOrders(container) {
 
     fetchAndRenderOrders();
 }
+// Цю функцію ми оновлюємо, щоб вона працювала і для кнопок (Флорист), і для списків (Менеджер)
+async function updateOrderStatus(id, manualStatus = null) {
+    let status = manualStatus;
 
-async function updateOrderStatus(id) {
-    const statusEl = document.getElementById(`status-order-${id}`);
-    const status = statusEl.value;
+    // Якщо статус не передали в функцію (це значить дію робить Менеджер через випадаючий список)
+    if (!status) {
+        const selectElement = document.getElementById(`status-order-${id}`);
+        if (selectElement) {
+            status = selectElement.value;
+        } else {
+            console.error(`Елемент status-order-${id} не знайдено`);
+            return;
+        }
+    }
+
     try { 
         await apiCall(`/orders/${id}/status`, "PATCH", { status: status }); 
-        alert("Статус замовлення оновлено!"); 
+        alert("Статус замовлення оновлено!");
+        
+        // Оновлюємо список завдань, якщо ми на вкладці флориста
+        const floristTab = document.getElementById("tab-florist-orders");
+        if (floristTab && floristTab.classList.contains("active")) {
+            loadFloristTasks(floristTab);
+        }
     } 
     catch (e) { 
         alert(`Помилка: ${e.message}`); 
-        // Якщо це був флорист, перезавантажуємо його завдання
-        if (AppUser.role === 'florist') {
-            loadFloristTasks(document.getElementById("tab-florist-orders"));
-        } else {
-            // Менеджер - перезавантажуємо його список
-            const currentFilter = document.getElementById("order-status-filter").value;
-            loadManagerAllOrders(document.getElementById("tab-orders"));
+        // Якщо помилка у менеджера - відкочуємо селект (перезавантажуємо)
+        if (!manualStatus) {
+             // Можна додати логіку перезавантаження для менеджера, якщо потрібно
         }
     }
 }
@@ -839,28 +852,22 @@ async function loadFloristPlanting(container) {
 async function loadFloristTasks(container) {
     container.innerHTML = "<p>Завантаження завдань...</p>";
     try {
-        // (ОНОВЛЕНО) Викликаємо новий ендпоінт
-        const orders = await apiCall("/orders/florist-tasks");
+        // Отримуємо тільки pending замовлення, тому що статусу in_progress в БД немає
+        const orders = await apiCall("/orders/pending");
         
         if (orders.length === 0) { 
-            container.innerHTML = "<h3>Активні завдання (pending, in_progress)</h3><p>Немає замовлень для збірки.</p>"; 
+            container.innerHTML = "<h3>Нові замовлення</h3><p>Немає замовлень для збірки.</p>"; 
             return; 
         }
         
-        let table = "<h3>Активні завдання (pending, in_progress):</h3><table><tr><th>ID</th><th>Дата</th><th>Клієнт</th><th>Квітка</th><th>К-сть</th><th>Статус</th><th>Дії</th></tr>";
+        let table = "<h3>Нові замовлення:</h3><table><tr><th>ID</th><th>Дата</th><th>Клієнт</th><th>Квітка</th><th>К-сть</th><th>Статус</th><th>Дії</th></tr>";
         
         orders.forEach(order => {
             let actions = '';
-            // (ОНОВЛЕНО) Логіка кнопок
             if (order.status === 'pending') {
                 actions = `
-                    <button onclick="updateOrderStatus(${order.order_id}, 'in_progress')">Взяти в роботу</button>
-                    <button class="button-danger" onclick="updateOrderStatus(${order.order_id}, 'failed')">Провалити</button>
-                `;
-            } else if (order.status === 'in_progress') {
-                actions = `
-                    <button onclick="updateOrderStatus(${order.order_id}, 'completed')">Виконано</button>
-                    <button class="button-danger" onclick="updateOrderStatus(${order.order_id}, 'failed')">Провалити</button>
+                    <button onclick="updateOrderStatus(${order.order_id}, 'completed')">Виконати</button>
+                    <button class="button-danger" onclick="updateOrderStatus(${order.order_id}, 'cancelled')">Провалити</button>
                 `;
             }
 

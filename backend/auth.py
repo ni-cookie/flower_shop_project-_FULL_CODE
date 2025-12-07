@@ -132,7 +132,26 @@ async def get_current_courier(current_user: UserInDB = Depends(get_current_user)
             status_code=status.HTTP_403_FORBIDDEN, 
             detail="Operation not permitted. Courier or Manager access required."
         )
+
+    # === ДОБАВЛЕНО: загрузка employee_id ===
+    with get_db_connection() as conn:
+        with get_db_cursor(conn) as cursor:
+            cursor.execute(
+                "SELECT employee_id FROM employees WHERE email = %s",
+                (current_user.username,)
+            )
+            row = cursor.fetchone()
+
+            if not row:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Courier not found in employees table"
+                )
+
+            current_user.employee_id = row["employee_id"]
+
     return current_user
+
 
 async def get_current_florist(current_user: UserInDB = Depends(get_current_user)):
     if current_user.role not in ["florist", "manager"]:

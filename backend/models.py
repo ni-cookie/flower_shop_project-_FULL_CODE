@@ -21,6 +21,8 @@ class User(BaseModel):
 
 class UserInDB(User):
     hashed_password: str
+    employee_id: Optional[int] = None
+    supplier_id: Optional[int] = None
 
 # --- Моделі для КВІТІВ (без змін) ---
 class Flower(BaseModel):

@@ -84,7 +84,7 @@ def track_order(order_id: int):
 
 # === РОЛЬ: ФЛОРИСТ + МЕНЕДЖЕР ===
 
-# (Без змін) Запит 2: Флористи бачать 'pending' замовлення
+# Флористи бачать 'pending' замовлення
 @app.get("/orders/pending", response_model=List[models.OrderDetails])
 def get_pending_orders(current_user: models.UserInDB = Depends(auth.get_current_manager_or_florist)):
     """Отримує замовлення, які очікують на обробку флористом (status 'pending')."""
@@ -810,3 +810,4 @@ def delete_employee(employee_id: int, current_user: models.UserInDB = Depends(au
     except Exception as e:
         conn.rollback()
         raise HTTPException(status_code=500, detail=f"Database error: {e.pgerror}")
+    
