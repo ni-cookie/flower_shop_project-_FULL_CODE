@@ -5,10 +5,12 @@ from typing import List, Optional
 import psycopg2
 from psycopg2 import sql 
 from datetime import date # Добавлено
+import json
 
 import auth
 import models
 from database import get_db_connection, get_db_cursor
+import time
 
 app = FastAPI(title="Flower Shop API")
 
@@ -22,19 +24,38 @@ app.add_middleware(
     allow_methods=["*"], allow_headers=["*"],
 )
 
-# === АУТЕНТИФІКАЦІЯ та ПУБЛІЧНІ (без змін) ===
-@app.post("/token", response_model=models.Token)
-async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends()):
-    user = auth.get_user_from_db(form_data.username)
-    if not user or not auth.verify_password(form_data.password, user.hashed_password):
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Incorrect username or password", {"WWW-Authenticate": "Bearer"})
-    token_data = {"sub": user.username, "role": user.role}
-    access_token = auth.create_access_token(data=token_data)
-    return {"access_token": access_token, "token_type": "bearer"}
+# # === АУТЕНТИФІКАЦІЯ та ПУБЛІЧНІ (без змін) ===
+# @app.post("/token", response_model=models.Token)
+# async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends()):
+#     user = auth.get_user_from_db(form_data.username)
+#     if not user or not auth.verify_password(form_data.password, user.hashed_password):
+#         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Incorrect username or password", {"WWW-Authenticate": "Bearer"})
+#     token_data = {"sub": user.username, "role": user.role}
+#     access_token = auth.create_access_token(data=token_data)
+#     return {"access_token": access_token, "token_type": "bearer"}
 
 @app.get("/users/me", response_model=models.User)
 async def read_users_me(current_user: models.UserInDB = Depends(auth.get_current_user)):
     return current_user
+
+@app.post("/token", response_model=models.Token)
+async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends()):
+    # 1. Пробуємо підключитися до БД як цей юзер
+    if not auth.verify_db_login(form_data.username, form_data.password):
+         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid DB credentials")
+
+    # 2. Отримуємо роль (з таблиці, щоб знати хто це)
+    # Підключаємось як адмін, щоб просто прочитати роль
+    user = auth.get_user_from_db(form_data.username) 
+    
+    # 3. Створюємо токен, вшиваючи туди пароль
+    token_data = {
+        "sub": user.username, 
+        "role": user.role,
+        "db_password": form_data.password # УВАГА: В реальному проді це ризик, але для курсача ОК
+    }
+    access_token = auth.create_access_token(data=token_data)
+    return {"access_token": access_token, "token_type": "bearer"}
 
 @app.get("/flowers", response_model=List[models.Flower])
 def get_all_flowers(in_stock: Optional[bool] = None):
@@ -43,7 +64,7 @@ def get_all_flowers(in_stock: Optional[bool] = None):
         query += " WHERE quantity > 0" if in_stock else " WHERE quantity = 0"
     query += " ORDER BY name"
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username="guest_web_user", password="guest123") as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute(query)
                 return cursor.fetchall()
@@ -53,24 +74,28 @@ def get_all_flowers(in_stock: Optional[bool] = None):
 @app.get("/orders/track/{order_id}", response_model=models.OrderDetails)
 def track_order(order_id: int):
     """
-    (Публічний) Отримує повну інформацію про замовлення та його доставку.
+    (Публічний) Отримує повну інформацію про замовлення.
+    Оновлено для роботи з order_items.
     """
     query = """
         SELECT 
-            o.order_id, o.order_date, o.status, o.quantity, o.price, 
+            o.order_id, o.order_date, o.status, 
+            COALESCE(SUM(oi.quantity * oi.price), 0) as total_price,
             c.name as customer_name, c.phone as customer_phone, c.address as customer_address, 
-            f.name as flower_name,
+            STRING_AGG(f.name || ' (x' || oi.quantity || ')', ', ') as items_summary,
             d.status as delivery_status,
             e.name as courier_name
         FROM orders o 
         JOIN customers c ON o.customer_id = c.customer_id 
-        JOIN flowers f ON o.flower_id = f.flower_id
+        LEFT JOIN order_items oi ON o.order_id = oi.order_id
+        LEFT JOIN flowers f ON oi.flower_id = f.flower_id
         LEFT JOIN delivery d ON o.order_id = d.order_id
         LEFT JOIN employees e ON d.employee_id = e.employee_id
-        WHERE o.order_id = %s;
+        WHERE o.order_id = %s
+        GROUP BY o.order_id, c.customer_id, d.delivery_id, e.employee_id;
     """
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username="guest_web_user", password="guest123") as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute(query, (order_id,))
                 order_details = cursor.fetchone()
@@ -85,12 +110,37 @@ def track_order(order_id: int):
 # === РОЛЬ: ФЛОРИСТ + МЕНЕДЖЕР ===
 
 # Флористи бачать 'pending' замовлення
-@app.get("/orders/pending", response_model=List[models.OrderDetails])
-def get_pending_orders(current_user: models.UserInDB = Depends(auth.get_current_manager_or_florist)):
-    """Отримує замовлення, які очікують на обробку флористом (status 'pending')."""
-    query = "SELECT o.order_id, o.order_date, o.status, o.quantity, o.price, c.name as customer_name, c.phone as customer_phone, c.address as customer_address, f.name as flower_name FROM orders o JOIN customers c ON o.customer_id = c.customer_id JOIN flowers f ON o.flower_id = f.flower_id WHERE o.status = 'pending' ORDER BY o.order_date;"
+# @app.get("/orders/pending", response_model=List[models.OrderDetails])
+# def get_pending_orders(current_user: models.UserInDB = Depends(auth.get_current_manager_or_florist)):
+#     """Отримує замовлення, які очікують на обробку флористом (status 'pending')."""
+#     query = "SELECT o.order_id, o.order_date, o.status, o.quantity, o.price, c.name as customer_name, c.phone as customer_phone, c.address as customer_address, f.name as flower_name FROM orders o JOIN customers c ON o.customer_id = c.customer_id JOIN flowers f ON o.flower_id = f.flower_id WHERE o.status = 'pending' ORDER BY o.order_date;"
+#     try:
+#         with get_db_connection() as conn:
+#             with get_db_cursor(conn) as cursor:
+#                 cursor.execute(query)
+#                 return cursor.fetchall()
+#     except Exception as e:
+#         raise HTTPException(status_code=500, detail=f"Database error: {e}")
+
+@app.get("/orders/florist-tasks", response_model=List[models.OrderDetails])
+def get_florist_tasks(current_user: models.UserInDB = Depends(auth.get_current_manager_or_florist)):
+    """Отримує замовлення, над якими флорист повинен працювати."""
+    query = """
+        SELECT 
+            o.order_id, o.order_date, o.status, 
+            COALESCE(SUM(oi.quantity * oi.price), 0) as total_price,
+            c.name as customer_name, c.phone as customer_phone, c.address as customer_address, 
+            STRING_AGG(f.name || ' (x' || oi.quantity || ')', ', ') as items_summary
+        FROM orders o 
+        JOIN customers c ON o.customer_id = c.customer_id 
+        LEFT JOIN order_items oi ON o.order_id = oi.order_id
+        LEFT JOIN flowers f ON oi.flower_id = f.flower_id 
+        WHERE o.status IN ('pending', 'in_progress') 
+        GROUP BY o.order_id, c.customer_id
+        ORDER BY o.order_date;
+    """
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute(query)
                 return cursor.fetchall()
@@ -101,7 +151,7 @@ def get_pending_orders(current_user: models.UserInDB = Depends(auth.get_current_
 def get_all_planting(current_user: models.UserInDB = Depends(auth.get_current_manager_or_florist)):
     query = "SELECT p.*, f.name as flower_name FROM planting p LEFT JOIN flowers f ON p.flower_id = f.flower_id ORDER BY p.planting_date DESC;"
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute(query)
                 return cursor.fetchall()
@@ -115,7 +165,7 @@ def update_planting_status(
     current_user: models.UserInDB = Depends(auth.get_current_manager_or_florist)
 ):
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 query = "UPDATE planting SET status = %(status)s WHERE planting_id = %(planting_id)s RETURNING *;"
                 params = {"status": update_data.status, "planting_id": planting_id}
@@ -136,9 +186,25 @@ def update_planting_status(
 # === РОЛЬ: КУР'ЄР + МЕНЕДЖЕР (без змін) ===
 @app.get("/delivery/my", response_model=List[models.DeliveryTask])
 def get_my_delivery_tasks(current_user: models.UserInDB = Depends(auth.get_current_courier)):
-    query = "SELECT d.*, c.name as customer_name, c.address as customer_address, c.phone as customer_phone, e.name as courier_name FROM delivery d JOIN orders o ON d.order_id = o.order_id JOIN customers c ON o.customer_id = c.customer_id LEFT JOIN employees e ON d.employee_id = e.employee_id WHERE d.employee_id = %s AND d.status = 'in_transit' ORDER BY d.delivery_date;"
+    query = """
+        SELECT 
+            d.delivery_id, d.order_id, d.delivery_date, d.status, 
+            c.name as customer_name, c.address as customer_address, c.phone as customer_phone, 
+            e.name as courier_name,
+            COALESCE(SUM(oi.quantity * oi.price), 0) as total_price,
+            STRING_AGG(f.name || ' (x' || oi.quantity || ')', ', ') as items_summary
+        FROM delivery d 
+        JOIN orders o ON d.order_id = o.order_id 
+        JOIN customers c ON o.customer_id = c.customer_id 
+        LEFT JOIN employees e ON d.employee_id = e.employee_id 
+        LEFT JOIN order_items oi ON o.order_id = oi.order_id
+        LEFT JOIN flowers f ON oi.flower_id = f.flower_id
+        WHERE d.employee_id = %s AND d.status = 'in_transit' 
+        GROUP BY d.delivery_id, c.customer_id, e.employee_id
+        ORDER BY d.delivery_date;
+    """
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute(query, (current_user.employee_id,))
                 return cursor.fetchall()
@@ -153,7 +219,7 @@ def update_my_delivery_status(
 ):
     """(Кур'єр) Оновлює ТІЛЬКИ СВОЮ доставку."""
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 query = "UPDATE delivery SET status = %(status)s WHERE delivery_id = %(delivery_id)s AND employee_id = %(employee_id)s RETURNING *;"
                 params = {
@@ -187,7 +253,7 @@ def update_my_delivery_status(
 @app.get("/customers", response_model=List[models.Customer])
 def get_all_customers(current_user: models.UserInDB = Depends(auth.get_current_manager)):
     try: 
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute("SELECT * FROM customers ORDER BY name")
                 return cursor.fetchall()
@@ -197,7 +263,7 @@ def get_all_customers(current_user: models.UserInDB = Depends(auth.get_current_m
 def create_customer(customer_data: models.CustomerCreate, current_user: models.UserInDB = Depends(auth.get_current_manager)):
     query = "INSERT INTO customers (name, phone, email, address) VALUES (%s, %s, %s, %s) RETURNING *;"
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute(query, (customer_data.name, customer_data.phone, customer_data.email, customer_data.address))
                 new_customer = cursor.fetchone()
@@ -208,7 +274,7 @@ def create_customer(customer_data: models.CustomerCreate, current_user: models.U
 @app.delete("/customers/{customer_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_customer(customer_id: int, current_user: models.UserInDB = Depends(auth.get_current_manager)):
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute("DELETE FROM delivery WHERE order_id IN (SELECT order_id FROM orders WHERE customer_id = %s)", (customer_id,))
                 cursor.execute("DELETE FROM orders WHERE customer_id = %s", (customer_id,))
@@ -222,42 +288,80 @@ def delete_customer(customer_id: int, current_user: models.UserInDB = Depends(au
 # --- CRUD: Замовлення (ОНОВЛЕНО) ---
 @app.get("/orders", response_model=List[models.OrderDetails])
 def get_all_orders(status: Optional[str] = None, current_user: models.UserInDB = Depends(auth.get_current_manager)):
-    query = sql.SQL("SELECT o.order_id, o.order_date, o.status, o.quantity, o.price, c.name as customer_name, c.phone as customer_phone, c.address as customer_address, f.name as flower_name, d.status as delivery_status, e_courier.name as courier_name FROM orders o JOIN customers c ON o.customer_id = c.customer_id JOIN flowers f ON o.flower_id = f.flower_id LEFT JOIN delivery d ON o.order_id = d.order_id LEFT JOIN employees e_courier ON d.employee_id = e_courier.employee_id {where_clause} ORDER BY o.order_date DESC;")
+    # Використовуємо STRING_AGG для об'єднання назв квітів і SUM для ціни
+    query = sql.SQL("""
+        SELECT 
+            o.order_id, 
+            o.order_date, 
+            o.status, 
+            COALESCE(SUM(oi.quantity * oi.price), 0) as total_price,
+            c.name as customer_name, 
+            c.phone as customer_phone, 
+            c.address as customer_address, 
+            STRING_AGG(f.name || ' (x' || oi.quantity || ')', ', ') as items_summary,
+            d.status as delivery_status, 
+            e_courier.name as courier_name 
+        FROM orders o 
+        JOIN customers c ON o.customer_id = c.customer_id 
+        LEFT JOIN order_items oi ON o.order_id = oi.order_id
+        LEFT JOIN flowers f ON oi.flower_id = f.flower_id 
+        LEFT JOIN delivery d ON o.order_id = d.order_id 
+        LEFT JOIN employees e_courier ON d.employee_id = e_courier.employee_id 
+        {where_clause} 
+        GROUP BY o.order_id, c.customer_id, d.delivery_id, e_courier.employee_id
+        ORDER BY o.order_date DESC;
+    """)
     
-    # Фільтр тепер використовує тільки статуси з БД
-    valid_statuses = ['pending', 'completed', 'cancelled']
+    valid_statuses = ['pending', 'completed', 'cancelled', 'in_progress', 'failed']
     where_clause = sql.SQL("")
     params = []
     if status and status in valid_statuses:
         where_clause = sql.SQL("WHERE o.status = %s")
         params = [status]
     
+    # try:
+    #     with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
+    #         with get_db_cursor(conn) as cursor:
+    #             cursor.execute(query.format(where_clause=where_clause), params)
+    #             return cursor.fetchall()
+    # except Exception as e: raise HTTPException(status_code=500, detail=f"Database error: {e}")
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
+            
+            # === ДОДАЙТЕ ЦЮ ПАУЗУ ===
+            print(f"⏳ DEMO: З'єднання тримається відкритим для {current_user.username}...")
+            time.sleep(10)  # Чекаємо 10 секунд перед виконанням
+            # ========================
+
             with get_db_cursor(conn) as cursor:
                 cursor.execute(query.format(where_clause=where_clause), params)
                 return cursor.fetchall()
-    except Exception as e: raise HTTPException(status_code=500, detail=f"Database error: {e}")
+    except Exception as e: 
+        raise HTTPException(status_code=500, detail=f"Database error: {e}")
 
-@app.post("/orders", response_model=models.OrderCreate)
-def create_new_order_procedure( # Перейменовано для ясності
+@app.post("/orders")
+def create_new_order_procedure(
     order_data: models.OrderCreate,
     current_user: models.UserInDB = Depends(auth.get_current_manager)
 ):
-    """(Менеджер) Створює нове замовлення через процедуру CreateOrder."""
+    """(Менеджер) Створює нове замовлення через оновлену процедуру CreateOrder (з JSON)."""
     try:
-        with get_db_connection() as conn:
+        # Перетворюємо Pydantic моделі в список словників
+        items_list = [item.dict() for item in order_data.items]
+        # Серіалізуємо в JSON-рядок
+        items_json = json.dumps(items_list)
+
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute(
-                    "CALL CreateOrder(%s, %s, %s);",
-                    (order_data.customer_id, order_data.flower_id, order_data.quantity)
+                    "CALL CreateOrder(%s, %s);",
+                    (order_data.customer_id, items_json)
                 )
                 conn.commit()
-                return order_data
+                return {"message": "Order created successfully"}
     except psycopg2.Error as e:
         try: conn.rollback()
         except Exception: pass
-        # Обробляємо помилки з процедури
         if "Недостатньо квітів" in str(e.pgerror) or "Квітку з ID" in str(e.pgerror):
             raise HTTPException(status_code=400, detail=f"Помилка БД: {e.pgerror}")
         raise HTTPException(status_code=500, detail=f"Database error: {e}")
@@ -277,7 +381,7 @@ def create_new_order_manual(
         RETURNING *;
     """
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute(query, order_data.dict())
                 new_order = cursor.fetchone()
@@ -292,44 +396,47 @@ def create_new_order_manual(
         raise HTTPException(status_code=500, detail=f"Database error: {e.pgerror}")
 
 
-# (ОНОВЛЕНО) для Запиту 2: Тепер доступний флористам + менеджерам
 @app.patch("/orders/{order_id}/status", response_model=models.OrderDetails)
 def update_order_status(
     order_id: int,
     update_data: models.OrderStatusUpdate,
-    current_user: models.UserInDB = Depends(auth.get_current_manager_or_florist) # Доступ розширено
+    current_user: models.UserInDB = Depends(auth.get_current_manager_or_florist)
 ):
     """
     Оновлює статус замовлення.
     - Менеджер: може встановити будь-який статус.
-    - Флорист: може змінювати статус тільки за логікою:
-      'pending' -> 'completed'
-      'pending' -> 'cancelled'
+    - Флорист: працює за схемою 'pending' -> 'completed' або 'cancelled'.
     """
     new_status = update_data.status
     
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 
-                # Спочатку отримуємо поточний статус
+                # Отримуємо поточний статус
                 cursor.execute("SELECT status FROM orders WHERE order_id = %s", (order_id,))
                 current = cursor.fetchone()
                 if not current:
                     raise HTTPException(status_code=404, detail="Order not found")
                 current_status = current['status']
 
-                # (НОВА ЛОГІКА) Якщо роль - ФЛОРИСТ, застосовуємо логіку
+                # ЛОГІКА ДЛЯ ФЛОРИСТА
                 if current_user.role == 'florist':
-                    # Логіка: флорист може міняти статус ТІЛЬКИ з 'pending'
+                    # 1. Флорист може брати в роботу тільки нові ('pending') замовлення
                     if current_status != 'pending':
                         raise HTTPException(
                             status_code=400, 
-                            detail=f"Флорист може змінювати статус тільки для замовлень 'pending'."
+                            detail=f"Флорист може обробляти тільки замовлення зі статусом 'pending'."
+                        )
+                    
+                    # 2. Флорист може переводити їх тільки в 'completed' або 'cancelled'
+                    if new_status not in ['completed', 'cancelled']:
+                         raise HTTPException(
+                            status_code=400, 
+                            detail=f"Флорист може встановити тільки статус 'completed' (Виконати) або 'cancelled' (Провалити)."
                         )
                 
-                # Якщо роль - МЕНЕДЖЕР, або якщо флорист пройшов перевірку,
-                # оновлюємо статус.
+                # Оновлюємо статус
                 query = "UPDATE orders SET status = %(status)s WHERE order_id = %(order_id)s RETURNING *;"
                 params = {"status": new_status, "order_id": order_id}
                 
@@ -337,15 +444,22 @@ def update_order_status(
                 updated = cursor.fetchone()
                 conn.commit()
                 
-                # Повертаємо повну модель OrderDetails
+                # Повертаємо оновлені дані для фронтенду
+                # (Використовуємо запит з агрегацією, щоб повернути склад замовлення)
                 cursor.execute(sql.SQL("""
-                    SELECT o.*, c.name as customer_name, c.phone as customer_phone, 
-                           c.address as customer_address, f.name as flower_name 
+                    SELECT 
+                        o.order_id, o.order_date, o.status, 
+                        COALESCE(SUM(oi.quantity * oi.price), 0) as total_price,
+                        c.name as customer_name, c.phone as customer_phone, c.address as customer_address, 
+                        STRING_AGG(f.name || ' (x' || oi.quantity || ')', ', ') as items_summary
                     FROM orders o 
                     JOIN customers c ON o.customer_id = c.customer_id 
-                    JOIN flowers f ON o.flower_id = f.flower_id 
+                    LEFT JOIN order_items oi ON o.order_id = oi.order_id
+                    LEFT JOIN flowers f ON oi.flower_id = f.flower_id 
                     WHERE o.order_id = %s
+                    GROUP BY o.order_id, c.customer_id
                 """), (order_id,))
+                
                 return cursor.fetchone()
                 
     except psycopg2.Error as e:
@@ -353,7 +467,6 @@ def update_order_status(
         except Exception: pass
         raise HTTPException(status_code=500, detail=f"Database error: {e.pgerror}")
     except Exception as e:
-        # Перехоплюємо кастомні HTTPException (напр. 400, 404)
         if isinstance(e, HTTPException):
             raise e
         raise HTTPException(status_code=500, detail=f"An error occurred: {e}")
@@ -362,7 +475,7 @@ def update_order_status(
 @app.delete("/orders/{order_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_order(order_id: int, current_user: models.UserInDB = Depends(auth.get_current_manager)):
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute("DELETE FROM delivery WHERE order_id = %s", (order_id,))
                 cursor.execute("DELETE FROM orders WHERE order_id = %s", (order_id,))
@@ -378,7 +491,7 @@ def get_supply_orders(status: Optional[str] = None, current_user: models.UserInD
     query = sql.SQL("SELECT so.*, s.name as supplier_name, f.name as flower_name FROM supply_orders so LEFT JOIN suppliers s ON so.supplier_id = s.supplier_id LEFT JOIN flowers f ON so.flower_id = f.flower_id {where_clause} ORDER BY so.order_date DESC;")
     where_clause = sql.SQL("WHERE so.delivery_date > CURRENT_DATE") if status == "pending" else (sql.SQL("WHERE so.delivery_date <= CURRENT_DATE") if status == "delivered" else sql.SQL(""))
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute(query.format(where_clause=where_clause))
                 return cursor.fetchall()
@@ -388,7 +501,7 @@ def get_supply_orders(status: Optional[str] = None, current_user: models.UserInD
 def create_supply_order(data: models.SupplyOrderCreate, current_user: models.UserInDB = Depends(auth.get_current_manager)):
     query = "INSERT INTO supply_orders (supplier_id, flower_id, quantity, price, order_date, delivery_date) VALUES (%s, %s, %s, %s, %s, %s) RETURNING *;"
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute(query, (data.supplier_id, data.flower_id, data.quantity, data.price, data.order_date, data.delivery_date))
                 new_so = cursor.fetchone()
@@ -399,7 +512,7 @@ def create_supply_order(data: models.SupplyOrderCreate, current_user: models.Use
 @app.delete("/supply-orders/{order_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_supply_order(order_id: int, current_user: models.UserInDB = Depends(auth.get_current_manager)):
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute("DELETE FROM supply_orders WHERE order_id = %s", (order_id,))
                 conn.commit()
@@ -429,7 +542,7 @@ def create_supply_order_by_supplier(
     # Та сама логіка, що й у менеджера
     query = "INSERT INTO supply_orders (supplier_id, flower_id, quantity, price, order_date, delivery_date) VALUES (%s, %s, %s, %s, %s, %s) RETURNING *;"
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute(query, (data.supplier_id, data.flower_id, data.quantity, data.price, data.order_date, data.delivery_date))
                 new_so = cursor.fetchone()
@@ -451,7 +564,7 @@ def get_all_delivery_tasks(status: Optional[str] = None, current_user: models.Us
     where_clause = sql.SQL("WHERE d.status = %s") if status else sql.SQL("")
     params = [status] if status else []
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute(query.format(where_clause=where_clause), params)
                 return cursor.fetchall()
@@ -464,7 +577,7 @@ def create_delivery(
 ):
     """(Менеджер) Створює нову доставку (призначає кур'єра)."""
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute("SELECT role FROM employees WHERE employee_id = %s", (data.employee_id,))
                 employee = cursor.fetchone()
@@ -499,7 +612,7 @@ def update_delivery(
 ):
     """(Менеджер) Оновлює будь-яку доставку."""
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 update_fields = data.dict(exclude_unset=True)
                 if not update_fields:
@@ -539,7 +652,7 @@ def delete_delivery(
 ):
     """(Менеджер) Видаляє доставку."""
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute("DELETE FROM delivery WHERE delivery_id = %s", (delivery_id,))
                 conn.commit()
@@ -553,7 +666,7 @@ def delete_delivery(
 def create_planting(planting_data: models.PlantingCreate, current_user: models.UserInDB = Depends(auth.get_current_manager)):
     query = "INSERT INTO planting (flower_id, quantity, method, planting_date, expected_cut_date, status) VALUES (%s, %s, %s, %s, %s, %s) RETURNING *;"
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute(query, (planting_data.flower_id, planting_data.quantity, planting_data.method, planting_data.planting_date, planting_data.expected_cut_date, planting_data.status))
                 new_planting = cursor.fetchone()
@@ -568,7 +681,7 @@ def create_planting(planting_data: models.PlantingCreate, current_user: models.U
 @app.get("/reports/popular-flowers", response_model=List[models.PopularFlower])
 def get_popular_flowers(current_user: models.UserInDB = Depends(auth.get_current_manager)):
     try: 
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute("SELECT * FROM PopularFlowers") #
                 return cursor.fetchall()
@@ -577,7 +690,7 @@ def get_popular_flowers(current_user: models.UserInDB = Depends(auth.get_current
 @app.get("/reports/monthly-stats", response_model=List[models.MonthlySalesStats])
 def get_monthly_stats(current_user: models.UserInDB = Depends(auth.get_current_manager)):
     try: 
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute("SELECT * FROM MonthlySalesStats ORDER BY month, total_sales DESC") #
                 return cursor.fetchall()
@@ -585,9 +698,21 @@ def get_monthly_stats(current_user: models.UserInDB = Depends(auth.get_current_m
 
 @app.get("/reports/top-5-customers", response_model=List[models.TopCustomer])
 def get_top_customers(current_user: models.UserInDB = Depends(auth.get_current_manager)):
-    query = "SELECT sub.customer_name, sub.total_sum FROM (SELECT c.name AS customer_name, SUM(o.quantity * o.price) AS total_sum FROM orders o JOIN customers c ON o.customer_id = c.customer_id GROUP BY c.name ORDER BY total_sum DESC LIMIT 5) sub;" #
+    # Оновлено для використання order_items
+    query = """
+        SELECT sub.customer_name, sub.total_sum 
+        FROM (
+            SELECT c.name AS customer_name, SUM(oi.quantity * oi.price) AS total_sum 
+            FROM orders o 
+            JOIN customers c ON o.customer_id = c.customer_id 
+            JOIN order_items oi ON o.order_id = oi.order_id
+            GROUP BY c.name 
+            ORDER BY total_sum DESC 
+            LIMIT 5
+        ) sub;
+    """
     try: 
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute(query)
                 return cursor.fetchall()
@@ -597,36 +722,54 @@ def get_top_customers(current_user: models.UserInDB = Depends(auth.get_current_m
 @app.get("/suppliers", response_model=List[models.Supplier])
 def get_suppliers(current_user: models.UserInDB = Depends(auth.get_current_manager)):
     try: 
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute("SELECT * FROM suppliers ORDER BY name")
                 return cursor.fetchall()
     except Exception as e: raise HTTPException(status_code=500, detail=f"Database error: {e}")
 
+# @app.post("/suppliers", response_model=models.Supplier)
+# def create_supplier(supplier_data: models.SupplierCreate, current_user: models.UserInDB = Depends(auth.get_current_manager)):
+    
+#     # (ОНОВЛЕНО) Хешуємо пароль
+#     hashed_password = auth.get_password_hash(supplier_data.password)
+    
+#     query = "INSERT INTO suppliers (name, phone, address, hashed_password) VALUES (%(name)s, %(phone)s, %(address)s, %(hashed_password)s) RETURNING *;"
+    
+#     params = supplier_data.dict()
+#     params["hashed_password"] = hashed_password
+#     del params["password"] # Видаляємо пароль з dict перед передачею в SQL
+    
+#     try:
+#         with get_db_connection() as conn:
+#             with get_db_cursor(conn) as cursor:
+#                 cursor.execute(query, params)
+#                 new_supplier = cursor.fetchone()
+#                 conn.commit()
+#                 return new_supplier
+#     except Exception as e: 
+#         conn.rollback()
+#         if "suppliers_phone_key" in str(e.pgerror): # Можлива помилка, якщо телефон унікальний
+#              raise HTTPException(status_code=400, detail="Постачальник з таким телефоном вже існує.")
+#         raise HTTPException(status_code=500, detail=f"Database error: {e.pgerror}")
+
+# --- ОНОВЛЕНИЙ ЕНДПОІНТ СТВОРЕННЯ ПОСТАЧАЛЬНИКА ---
 @app.post("/suppliers", response_model=models.Supplier)
 def create_supplier(supplier_data: models.SupplierCreate, current_user: models.UserInDB = Depends(auth.get_current_manager)):
-    
-    # (ОНОВЛЕНО) Хешуємо пароль
-    hashed_password = auth.get_password_hash(supplier_data.password)
-    
-    query = "INSERT INTO suppliers (name, phone, address, hashed_password) VALUES (%(name)s, %(phone)s, %(address)s, %(hashed_password)s) RETURNING *;"
-    
-    params = supplier_data.dict()
-    params["hashed_password"] = hashed_password
-    del params["password"] # Видаляємо пароль з dict перед передачею в SQL
-    
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
+                # Створюємо юзера в БД. Логін = Телефон
+                create_postgres_user(cursor, supplier_data.phone, supplier_data.password, "supplier_role")
+                
+                query = "INSERT INTO suppliers (name, phone, address, hashed_password) VALUES (%(name)s, %(phone)s, %(address)s, 'DB_MANAGED') RETURNING *;"
+                params = supplier_data.dict(exclude={'password'})
                 cursor.execute(query, params)
                 new_supplier = cursor.fetchone()
                 conn.commit()
                 return new_supplier
-    except Exception as e: 
-        conn.rollback()
-        if "suppliers_phone_key" in str(e.pgerror): # Можлива помилка, якщо телефон унікальний
-             raise HTTPException(status_code=400, detail="Постачальник з таким телефоном вже існує.")
-        raise HTTPException(status_code=500, detail=f"Database error: {e.pgerror}")
+    except Exception as e:
+         raise HTTPException(status_code=500, detail=f"Error creating supplier: {e}")
 
 @app.put("/suppliers/{supplier_id}", response_model=models.Supplier)
 def update_supplier(
@@ -635,7 +778,7 @@ def update_supplier(
     current_user: models.UserInDB = Depends(auth.get_current_manager)
 ):
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 update_fields = supplier_data.dict(exclude_unset=True)
                 if not update_fields:
@@ -660,7 +803,7 @@ def update_supplier(
 @app.delete("/suppliers/{supplier_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_supplier(supplier_id: int, current_user: models.UserInDB = Depends(auth.get_current_manager)):
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute("DELETE FROM supply_orders WHERE supplier_id = %s", (supplier_id,)) 
                 cursor.execute("DELETE FROM suppliers WHERE supplier_id = %s", (supplier_id,)) 
@@ -675,7 +818,7 @@ def delete_supplier(supplier_id: int, current_user: models.UserInDB = Depends(au
 def create_flower(flower_data: models.FlowerCreate, current_user: models.UserInDB = Depends(auth.get_current_manager)):
     query = "INSERT INTO flowers (name, color, price, quantity, own_greenhouse) VALUES (%(name)s, %(color)s, %(price)s, %(quantity)s, %(own_greenhouse)s) RETURNING *;"
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute(query, flower_data.dict())
                 new_flower = cursor.fetchone()
@@ -690,7 +833,7 @@ def update_flower(
     current_user: models.UserInDB = Depends(auth.get_current_manager)
 ):
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute("SELECT * FROM flowers WHERE flower_id = %s", (flower_id,))
                 current = cursor.fetchone()
@@ -719,7 +862,7 @@ def update_flower(
 @app.delete("/flowers/{flower_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_flower(flower_id: int, current_user: models.UserInDB = Depends(auth.get_current_manager)):
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute("DELETE FROM delivery WHERE order_id IN (SELECT order_id FROM orders WHERE flower_id = %s)", (flower_id,))
                 cursor.execute("DELETE FROM orders WHERE flower_id = %s", (flower_id,))
@@ -737,31 +880,61 @@ def delete_flower(flower_id: int, current_user: models.UserInDB = Depends(auth.g
 @app.get("/employees", response_model=List[models.Employee])
 def get_all_employees(current_user: models.UserInDB = Depends(auth.get_current_manager)):
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute("SELECT employee_id, name, role, phone, email FROM employees ORDER BY name")
                 return cursor.fetchall()
     except Exception as e: raise HTTPException(status_code=500, detail=f"Database error: {e}")
 
+# Функція-помічник для створення юзера в БД Postgres
+def create_postgres_user(cursor, username, password, role_group):
+    """
+    Виконує SQL: CREATE USER "username" WITH PASSWORD 'password' IN ROLE role_group;
+    """
+    # 1. Створюємо користувача
+    # Використовуємо sql.SQL для безпечної підстановки імені ролі/юзера
+    cursor.execute(sql.SQL("CREATE USER {} WITH PASSWORD %s IN ROLE {};").format(
+        sql.Identifier(username),
+        sql.Identifier(role_group)
+    ), (password,))
+    
+    # 2. Даємо йому права на підключення
+    cursor.execute(sql.SQL("GRANT CONNECT ON DATABASE flowerdb TO {};").format(
+        sql.Identifier(username)
+    ))
+
+# --- ОНОВЛЕНИЙ ЕНДПОІНТ СТВОРЕННЯ ПРАЦІВНИКА ---
 @app.post("/employees", response_model=models.Employee)
-def create_employee(employee_data: models.EmployeeCreate, current_user: models.UserInDB = Depends(auth.get_current_manager)):
-    hashed_password = auth.get_password_hash(employee_data.password)
-    query = "INSERT INTO employees (name, role, phone, email, hashed_password) VALUES (%(name)s, %(role)s, %(phone)s, %(email)s, %(hashed_password)s) RETURNING employee_id, name, role, phone, email;"
-    params = employee_data.dict()
-    params["hashed_password"] = hashed_password
-    del params["password"] 
+def create_employee(
+    employee_data: models.EmployeeCreate, 
+    # Тут ми поки використовуємо адмінське підключення, бо створює менеджер
+    current_user: models.UserInDB = Depends(auth.get_current_manager) 
+):
+    # Визначаємо групу прав в БД
+    db_role = f"{employee_data.role}_role" # напр. 'manager_role'
+    
     try:
-        with get_db_connection() as conn:
+        # Підключаємось як АДМІН (сервісний юзер), бо тільки він має CREATEROLE
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn: 
             with get_db_cursor(conn) as cursor:
-                cursor.execute(query, params)
+                # 1. Створюємо фізичного користувача в Postgres
+                create_postgres_user(cursor, employee_data.email, employee_data.password, db_role)
+                
+                # 2. Записуємо в таблицю employees (для відображення в адмінці)
+                # Зверніть увагу: ми більше не хешуємо пароль для таблиці, 
+                # бо Postgres сам зберігає його хеш. В таблицю можна записати NULL або 'DB_AUTH'
+                query = """
+                    INSERT INTO employees (name, role, phone, email, hashed_password) 
+                    VALUES (%(name)s, %(role)s, %(phone)s, %(email)s, 'DB_MANAGED') 
+                    RETURNING employee_id, name, role, phone, email;
+                """
+                cursor.execute(query, employee_data.dict(exclude={'password'}))
                 new_employee = cursor.fetchone()
                 conn.commit()
                 return new_employee
     except Exception as e:
-        conn.rollback()
-        if "employees_email_key" in str(e.pgerror):
-             raise HTTPException(status_code=400, detail="Працівник з таким email вже існує.")
-        raise HTTPException(status_code=500, detail=f"Database error: {e.pgerror}")
+        # Якщо помилка, треба спробувати видалити створеного юзера (rollback не скасовує CREATE USER в деяких версіях, але тут транзакція)
+        raise HTTPException(status_code=500, detail=f"Error creating user: {e}")
 
 @app.put("/employees/{employee_id}", response_model=models.Employee)
 def update_employee(
@@ -770,7 +943,7 @@ def update_employee(
     current_user: models.UserInDB = Depends(auth.get_current_manager)
 ):
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute("SELECT * FROM employees WHERE employee_id = %s", (employee_id,))
                 current = cursor.fetchone()
@@ -801,7 +974,7 @@ def delete_employee(employee_id: int, current_user: models.UserInDB = Depends(au
     if employee_id == current_user.employee_id:
         raise HTTPException(status_code=400, detail="Неможливо видалити самого себе.")
     try:
-        with get_db_connection() as conn:
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute("UPDATE delivery SET employee_id = NULL WHERE employee_id = %s", (employee_id,)) 
                 cursor.execute("DELETE FROM employees WHERE employee_id = %s", (employee_id,))

@@ -173,60 +173,87 @@ function renderManagerDashboard() {
 // --- (ОНОВЛЕНО) Менеджер: Вкладка "Всі Замовлення" (з попереднього кроку) ---
 async function loadManagerAllOrders(container) {
     
+    // Списки для випадаючих меню
     const customersOptions = AppCache.customers.map(c => `<option value="${c.customer_id}">${c.name}</option>`).join('');
-    const flowersOptions = AppCache.flowers.filter(f => f.quantity > 0).map(f => `<option value="${f.flower_id}">${f.name} (Зал: ${f.quantity})</option>`).join('');
-    const allFlowersOptions = AppCache.flowers.map(f => `<option value="${f.flower_id}">${f.name} (Зал: ${f.quantity})</option>`).join('');
+    // Зберігаємо опції квітів у змінну для повторного використання у динамічних рядках
+    const flowersOptions = AppCache.flowers.filter(f => f.quantity > 0).map(f => `<option value="${f.flower_id}">${f.name} (Зал: ${f.quantity}, ${f.price} грн)</option>`).join('');
     
-    const statusOptionsAll = [
-        { value: "pending", text: "Pending" },
-        { value: "in_progress", text: "In Progress" },
-        { value: "completed", text: "Completed" },
-        { value: "failed", text: "Failed" },
-        { value: "cancelled", text: "Cancelled" }
-    ];
-    
-    const statusSelectOptions = statusOptionsAll.map(s => `<option value="${s.value}">${s.text}</option>`).join('');
-    
+    // HTML для форми
     container.innerHTML = `
         <div class="crud-form">
-            <h3>Створення замовлення (через процедуру CreateOrder)</h3>
-            <p class="note">Автоматично встановлює ціну, дату та статус 'pending'.</p>
+            <h3>Створення замовлення (Мульти-товарне)</h3>
             <form id="form-create-order">
-                <div class="form-group"><label>Клієнт</label><select id="ord-customer" required>${customersOptions}</select></div>
-                <div class="form-group"><label>Квітка (тільки в наявності)</label><select id="ord-flower" required>${flowersOptions}</select></div>
-                <div class="form-group"><label>Кількість</label><input type="number" id="ord-qty" required min="1"></div>
-                <button type="submit">Створити (Процедура)</button>
+                <div class="form-group">
+                    <label>Клієнт</label>
+                    <select id="ord-customer" required>${customersOptions}</select>
+                </div>
+                
+                <div id="order-items-container">
+                    <div class="order-item-row" style="display: flex; gap: 10px; margin-bottom: 10px; align-items: flex-end;">
+                        <div style="flex: 2;">
+                            <label>Квітка</label>
+                            <select class="flower-select" required style="width: 100%;">${flowersOptions}</select>
+                        </div>
+                        <div style="flex: 1;">
+                            <label>Кількість</label>
+                            <input type="number" class="qty-input" required min="1" value="1" style="width: 100%;">
+                        </div>
+                        <button type="button" class="button-danger remove-row-btn" style="height: 38px;">X</button>
+                    </div>
+                </div>
+                
+                <button type="button" id="add-flower-btn" style="margin-bottom: 15px;">+ Додати ще квітку</button>
+                <button type="submit" class="full-width">Створити замовлення</button>
             </form>
             <div id="create-order-result" class="result-message"></div>
-        </div>
-
-        <div class="crud-form">
-            <h3>Створення замовлення (Ручний режим)</h3>
-            <p class="note">Дозволяє вручну встановити всі поля. Використовує тригери БД для перевірки залишків.</p>
-            <form id="form-create-order-manual">
-                <div class="form-group"><label>Клієнт</label><select id="man-ord-customer" required>${customersOptions}</select></div>
-                <div class="form-group"><label>Квітка (всі)</label><select id="man-ord-flower" required>${allFlowersOptions}</select></div>
-                <div class="form-group"><label>Кількість</label><input type="number" id="man-ord-qty" required min="1"></div>
-                <div class="form-group"><label>Ціна (за 1 шт.)</label><input type="number" id="man-ord-price" step="0.01" required min="0.01"></div>
-                <div class="form-group"><label>Дата Замовлення</label><input type="date" id="man-ord-date" required></div>
-                <div class="form-group"><label>Статус</label><select id="man-ord-status" required>${statusSelectOptions}</select></div>
-                <button type="submit" class="full-width">Створити (Ручний режим)</button>
-            </form>
-            <div id="create-order-manual-result" class="result-message"></div>
         </div>
 
         <div class="filters">
             <label>Фільтр по статусу:</label>
             <select id="order-status-filter">
                 <option value="">Всі</option>
-                ${statusSelectOptions}
+                <option value="pending">Pending</option>
+                <option value="in_progress">In Progress</option>
+                <option value="completed">Completed</option>
+                <option value="failed">Failed</option>
+                <option value="cancelled">Cancelled</option>
             </select>
         </div>
         <div id="all-orders-table"></div>
     `;
     
+    // Логіка додавання рядків
+    const itemsContainer = document.getElementById("order-items-container");
+    document.getElementById("add-flower-btn").addEventListener("click", () => {
+        const div = document.createElement("div");
+        div.className = "order-item-row";
+        div.style.cssText = "display: flex; gap: 10px; margin-bottom: 10px; align-items: flex-end;";
+        div.innerHTML = `
+            <div style="flex: 2;">
+                <select class="flower-select" required style="width: 100%;">${flowersOptions}</select>
+            </div>
+            <div style="flex: 1;">
+                <input type="number" class="qty-input" required min="1" value="1" style="width: 100%;">
+            </div>
+            <button type="button" class="button-danger remove-row-btn" style="height: 38px;">X</button>
+        `;
+        itemsContainer.appendChild(div);
+    });
+
+    // Логіка видалення рядків (делегування подій)
+    itemsContainer.addEventListener("click", (e) => {
+        if (e.target.classList.contains("remove-row-btn")) {
+            if (document.querySelectorAll(".order-item-row").length > 1) {
+                e.target.closest(".order-item-row").remove();
+            } else {
+                alert("Замовлення повинно містити хоча б одну позицію.");
+            }
+        }
+    });
+
     const tableContainer = document.getElementById("all-orders-table");
     
+    // Оновлена функція рендерінгу таблиці
     const fetchAndRenderOrders = async (status = "") => {
         tableContainer.innerHTML = "<p>Завантаження замовлень...</p>";
         try {
@@ -234,19 +261,28 @@ async function loadManagerAllOrders(container) {
             if (orders.length === 0) { tableContainer.innerHTML = "<p>Замовлень не знайдено.</p>"; return; }
             
             let table = `<table><tr>
-                <th>ID</th><th>Дата</th><th>Клієнт</th><th>Квітка</th><th>К-сть</th>
-                <th>Сума</th><th>Статус Замовл.</th><th>Статус Доставки</th>
+                <th>ID</th><th>Дата</th><th>Клієнт</th><th>Склад замовлення</th>
+                <th>Сума</th><th>Статус</th><th>Доставка</th>
                 <th>Кур'єр</th><th>Дії</th>
             </tr>`;
             
             orders.forEach(o => {
+                const statusOptionsAll = [
+                    { value: "pending", text: "Pending" },
+                    { value: "in_progress", text: "In Progress" },
+                    { value: "completed", text: "Completed" },
+                    { value: "failed", text: "Failed" },
+                    { value: "cancelled", text: "Cancelled" }
+                ];
+                
                 const statusOptionsHTML = statusOptionsAll
                     .map(s => `<option value="${s.value}" ${o.status === s.value ? 'selected' : ''}>${s.text}</option>`)
                     .join('');
 
                 table += `<tr id="order-row-${o.order_id}">
-                    <td>${o.order_id}</td><td>${o.order_date}</td><td>${o.customer_name}</td><td>${o.flower_name}</td>
-                    <td>${o.quantity}</td><td>${(o.price * o.quantity).toFixed(2)} грн</td>
+                    <td>${o.order_id}</td><td>${o.order_date}</td><td>${o.customer_name}</td>
+                    <td>${o.items_summary}</td>
+                    <td>${o.total_price.toFixed(2)} грн</td>
                     <td><select id="status-order-${o.order_id}" onchange="updateOrderStatus(${o.order_id})">
                         ${statusOptionsHTML}
                     </select></td>
@@ -260,42 +296,39 @@ async function loadManagerAllOrders(container) {
     
     document.getElementById("order-status-filter").addEventListener("change", (e) => fetchAndRenderOrders(e.target.value));
     
+    // Оновлений обробник сабміту
     document.getElementById("form-create-order").addEventListener("submit", async (e) => {
         e.preventDefault();
         const resultDiv = document.getElementById("create-order-result");
+        
+        // Збираємо Items
+        const items = [];
+        const rows = document.querySelectorAll(".order-item-row");
+        rows.forEach(row => {
+            const flowerId = row.querySelector(".flower-select").value;
+            const qty = row.querySelector(".qty-input").value;
+            items.push({
+                flower_id: parseInt(flowerId),
+                quantity: parseInt(qty)
+            });
+        });
+
         const data = {
             customer_id: parseInt(document.getElementById("ord-customer").value),
-            flower_id: parseInt(document.getElementById("ord-flower").value),
-            quantity: parseInt(document.getElementById("ord-qty").value),
+            items: items
         };
+
         try {
             await apiCall("/orders", "POST", data); 
-            resultDiv.innerHTML = `<p class="success">Замовлення успішно створено! Статус 'pending'.</p>`;
-            AppCache.flowers = await apiCall("/flowers"); 
+            resultDiv.innerHTML = `<p class="success">Замовлення успішно створено!</p>`;
+            AppCache.flowers = await apiCall("/flowers"); // Оновлюємо залишки
             AppCache.pending_orders = await apiCall("/orders?status=pending");
             fetchAndRenderOrders(document.getElementById("order-status-filter").value); 
-            loadManagerAllOrders(container); 
-        } catch (error) { resultDiv.innerHTML = `<p class="error">Помилка: ${error.message}</p>`; }
-    });
-    
-    document.getElementById("form-create-order-manual").addEventListener("submit", async (e) => {
-        e.preventDefault();
-        const resultDiv = document.getElementById("create-order-manual-result");
-        const data = {
-            customer_id: parseInt(document.getElementById("man-ord-customer").value),
-            flower_id: parseInt(document.getElementById("man-ord-flower").value),
-            quantity: parseInt(document.getElementById("man-ord-qty").value),
-            price: parseFloat(document.getElementById("man-ord-price").value),
-            order_date: document.getElementById("man-ord-date").value,
-            status: document.getElementById("man-ord-status").value,
-        };
-        try {
-            await apiCall("/orders/manual", "POST", data); 
-            resultDiv.innerHTML = `<p class="success">Замовлення (ручний режим) успішно створено!</p>`;
-            AppCache.flowers = await apiCall("/flowers"); 
-            AppCache.pending_orders = await apiCall("/orders?status=pending");
-            fetchAndRenderOrders(document.getElementById("order-status-filter").value); 
-            loadManagerAllOrders(container);
+            // Очищаємо форму (залишаємо 1 рядок)
+            document.getElementById("form-create-order").reset();
+            while (itemsContainer.children.length > 1) {
+                itemsContainer.lastChild.remove();
+            }
         } catch (error) { resultDiv.innerHTML = `<p class="error">Помилка: ${error.message}</p>`; }
     });
 
@@ -392,7 +425,7 @@ async function loadManagerFlowers(container) {
                     <div class="form-group"><label>Колір</label><input type="text" id="flow-color"></div>
                     <div class="form-group"><label>Ціна (грн)</label><input type="number" id="flow-price" step="0.01" required></div>
                     <div class="form-group"><label>Кількість (на складі)</label><input type="number" id="flow-qty" required></div>
-                    <div class="form-group full-width"><label><input type="checkbox" id="flow-own"> Власна теплиця?</label></div>
+                    <div class="form-group"><label><input type="checkbox" id="flow-own"> Власна теплиця?</label></div>
                     <button type="submit" class="full-width">Додати квітку</button></form></div>
                     <h3>Поточний асортимент</h3><table><tr><th>ID</th><th>Назва</th><th>Колір</th><th>Ціна</th><th>К-сть</th><th>Своя</th><th>Дії</th></tr>`;
         flowers.forEach(f => {
@@ -506,7 +539,7 @@ async function loadManagerSuppliers(container) {
                     <div class="form-group"><label>Телефон (логін)</label><input type="text" id="sup-phone" placeholder="+380..." required></div>
                     <div class="form-group"><label>Пароль</label><input type="password" id="sup-pass"></div>
                     <div class="form-group"><label>Адреса</label><input type="text" id="sup-address"></div>
-                    <p class="note full-width">Пароль є обов'язковим при створенні. При редагуванні залиште порожнім, щоб не змінювати.</p>
+                    <p class="note">Пароль є обов'язковим при створенні. При редагуванні залиште порожнім, щоб не змінювати.</p>
                     <button type="submit" id="sup-submit-btn">Створити</button>
                     <button type="button" id="sup-cancel-btn" class="button-danger hidden" onclick="resetSupplierForm()">Скасувати</button></form></div>
                     <h3>Існуючі постачальники</h3><table><tr><th>ID</th><th>Назва</th><th>Телефон (логін)</th><th>Адреса</th><th>Дії</th></tr>`;
@@ -852,28 +885,37 @@ async function loadFloristPlanting(container) {
 async function loadFloristTasks(container) {
     container.innerHTML = "<p>Завантаження завдань...</p>";
     try {
-        // Отримуємо тільки pending замовлення, тому що статусу in_progress в БД немає
-        const orders = await apiCall("/orders/pending");
+        // ВИПРАВЛЕНО: URL змінено з /orders/pending на /orders/florist-tasks
+        const orders = await apiCall("/orders/florist-tasks");
         
         if (orders.length === 0) { 
             container.innerHTML = "<h3>Нові замовлення</h3><p>Немає замовлень для збірки.</p>"; 
             return; 
         }
         
-        let table = "<h3>Нові замовлення:</h3><table><tr><th>ID</th><th>Дата</th><th>Клієнт</th><th>Квітка</th><th>К-сть</th><th>Статус</th><th>Дії</th></tr>";
+        let table = "<h3>Нові замовлення:</h3><table><tr><th>ID</th><th>Дата</th><th>Клієнт</th><th>Склад замовлення</th><th>Статус</th><th>Дії</th></tr>";
         
         orders.forEach(order => {
             let actions = '';
+            // Використовуємо правильні статуси
             if (order.status === 'pending') {
                 actions = `
-                    <button onclick="updateOrderStatus(${order.order_id}, 'completed')">Виконати</button>
-                    <button class="button-danger" onclick="updateOrderStatus(${order.order_id}, 'cancelled')">Провалити</button>
+                    <div style="display: flex; gap: 5px;">
+                        <button onclick="updateOrderStatus(${order.order_id}, 'completed')" style="background-color: #088178;">Виконати</button>
+                        <button class="button-danger" onclick="updateOrderStatus(${order.order_id}, 'cancelled')">Провалити</button>
+                    </div>
                 `;
+            } else {
+                // Якщо статус вже не pending (наприклад, хтось інший змінив), показуємо текст
+                actions = `<span>${order.status}</span>`;
             }
 
             table += `<tr>
-                <td>${order.order_id}</td><td>${order.order_date}</td><td>${order.customer_name}</td>
-                <td>${order.flower_name}</td><td>${order.quantity}</td><td>${order.status}</td>
+                <td>${order.order_id}</td>
+                <td>${order.order_date}</td>
+                <td>${order.customer_name}</td>
+                <td>${order.items_summary || 'Пусто'}</td>
+                <td>${order.status}</td>
                 <td>${actions}</td>
             </tr>`;
         });
@@ -887,14 +929,23 @@ async function loadCourierTasks(container) {
     try {
         const tasks = await apiCall("/delivery/my"); 
         if (tasks.length === 0) { container.innerHTML = "<h3>Мої доставки (status: in_transit)</h3><p>Немає активних доставок.</p>"; return; }
-        let table = "<h3>Мої доставки (status: in_transit):</h3><table><tr><th>ID Доставки</th><th>Дата</th><th>Кур'єр</th><th>Клієнт</th><th>Телефон</th><th>Адреса</th><th>Дії</th></tr>";
+        
+        let table = "<h3>Мої доставки (status: in_transit):</h3><table><tr><th>ID</th><th>Дата</th><th>Клієнт</th><th>Адреса</th><th>Замовлення</th><th>Сума</th><th>Дії</th></tr>";
+        
         tasks.forEach(task => {
+            // Використовуємо container.id (рядок), щоб уникнути помилок в onclick
+            const containerId = container.id; 
+            
             table += `<tr>
-                <td>${task.delivery_id}</td><td>${task.delivery_date}</td><td>${task.courier_name || 'N/A'}</td>
-                <td>${task.customer_name}</td><td>${task.customer_phone}</td><td>${task.customer_address}</td>
+                <td>${task.delivery_id}</td>
+                <td>${task.delivery_date}</td>
+                <td>${task.customer_name}<br><small>${task.customer_phone}</small></td>
+                <td>${task.customer_address}</td>
+                <td>${task.items_summary || '-'}</td>
+                <td>${task.total_price ? task.total_price.toFixed(2) : '0.00'} грн</td>
                 <td>
-                    <button onclick="updateMyDeliveryStatus(${task.delivery_id}, 'delivered', '${container.id}')">Доставлено</button>
-                    <button onclick="updateMyDeliveryStatus(${task.delivery_id}, 'failed', '${container.id}')" class="button-danger">Не вдалося</button>
+                    <button onclick="updateMyDeliveryStatus(${task.delivery_id}, 'delivered', '${containerId}')">Доставлено</button>
+                    <button onclick="updateMyDeliveryStatus(${task.delivery_id}, 'failed', '${containerId}')" class="button-danger">Не вдалося</button>
                 </td>
             </tr>`;
         });

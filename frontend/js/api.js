@@ -46,6 +46,13 @@ async function apiCall(endpoint, method = 'GET', body = null) {
             window.location.href = "login.html";
             throw new Error("Требуется авторизация");
         }
+
+        // --- ИСПРАВЛЕНИЕ НАЧАЛО ---
+        // Если статус 204 (No Content), возвращаем null и не парсим JSON
+        if (response.status === 204) {
+            return null;
+        }
+        // --- ИСПРАВЛЕНИЕ КОНЕЦ ---
         
         const data = await response.json();
 

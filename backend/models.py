@@ -23,6 +23,7 @@ class UserInDB(User):
     hashed_password: str
     employee_id: Optional[int] = None
     supplier_id: Optional[int] = None
+    db_password: Optional[str] = None
 
 # --- Моделі для КВІТІВ (без змін) ---
 class Flower(BaseModel):
@@ -32,7 +33,7 @@ class Flower(BaseModel):
     price: float
     quantity: int
     own_greenhouse: bool
-    class Config: orm_mode = True
+    class Config: from_attributes = True
 
 class FlowerCreate(BaseModel):
     name: str
@@ -55,7 +56,7 @@ class Employee(BaseModel):
     role: str
     phone: str
     email: Optional[str] = None
-    class Config: orm_mode = True 
+    class Config: from_attributes = True 
 
 class EmployeeCreate(BaseModel):
     name: str
@@ -76,7 +77,7 @@ class Supplier(BaseModel):
     name: str
     phone: Optional[str] = None
     address: Optional[str] = None
-    class Config: orm_mode = True
+    class Config: from_attributes = True
 
 class SupplierCreate(BaseModel):
     name: str
@@ -121,25 +122,31 @@ class Order(BaseModel):
     price: float
     order_date: date
     status: str
-    class Config: orm_mode = True
+    class Config: from_attributes = True
+
+# --- Моделі для ЗАМОВЛЕНЬ (ОНОВЛЕНО) ---
+
+# Дополнительная модель для одной позиции
+class OrderItem(BaseModel):
+    flower_id: int
+    quantity: int = Field(..., gt=0)
 
 class OrderDetails(BaseModel):
     order_id: int
     order_date: date
     status: str
-    quantity: int
-    price: float
+    # Замість quantity, price, flower_name тепер загальна сума і опис
+    total_price: float 
+    items_summary: str 
     customer_name: str
     customer_phone: str
     customer_address: Optional[str] = None
-    flower_name: str
     delivery_status: Optional[str] = None 
     courier_name: Optional[str] = None 
 
 class OrderCreate(BaseModel): # Використовується процедурою CreateOrder
     customer_id: int
-    flower_id: int
-    quantity: int = Field(..., gt=0)
+    items: List[OrderItem] # Список замість одного flower_id та quantity
 
 class OrderManualCreate(BaseModel):
     customer_id: int
@@ -160,7 +167,7 @@ class Customer(BaseModel):
     phone: str
     email: Optional[str] = None
     address: Optional[str] = None
-    class Config: orm_mode = True
+    class Config: from_attributes = True
 
 class CustomerCreate(BaseModel):
     name: str
@@ -178,6 +185,9 @@ class DeliveryTask(BaseModel):
     customer_address: str
     customer_phone: str
     courier_name: Optional[str] = None 
+    # Нові поля для відображення деталей
+    items_summary: Optional[str] = None
+    total_price: Optional[float] = 0.0
 
 class DeliveryCreate(BaseModel):
     order_id: int

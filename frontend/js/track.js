@@ -56,6 +56,7 @@ function renderOrderDetails(order) {
         `;
     }
 
+    // Оновлений HTML для відображення списку товарів та загальної суми
     detailsContainer.innerHTML = `
         <h3>Інформація про замовлення #${order.order_id}</h3>
         <p><strong>Дата:</strong> ${order.order_date}</p>
@@ -65,10 +66,9 @@ function renderOrderDetails(order) {
         <p><strong>Телефон:</strong> ${order.customer_phone}</p>
         <p><strong>Адреса:</strong> ${order.customer_address || 'N/A'}</p>
         <hr>
-        <p><strong>Товар:</strong> ${order.flower_name}</p>
-        <p><strong>Кількість:</strong> ${order.quantity}</p>
-        <p><strong>Ціна за шт.:</strong> ${order.price.toFixed(2)} грн</p>
-        <p><strong>Разом:</strong> ${(order.quantity * order.price).toFixed(2)} грн</p>
+        <h4>Склад замовлення:</h4>
+        <p>${order.items_summary || 'Немає товарів'}</p>
+        <p style="font-size: 1.2em; margin-top: 10px;"><strong>Всього до сплати:</strong> ${order.total_price.toFixed(2)} грн</p>
         <hr>
         ${deliveryInfo}
     `;
