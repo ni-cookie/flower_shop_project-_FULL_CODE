@@ -213,9 +213,7 @@ async function loadManagerAllOrders(container) {
             <select id="order-status-filter">
                 <option value="">Всі</option>
                 <option value="pending">Pending</option>
-                <option value="in_progress">In Progress</option>
                 <option value="completed">Completed</option>
-                <option value="failed">Failed</option>
                 <option value="cancelled">Cancelled</option>
             </select>
         </div>
@@ -269,9 +267,7 @@ async function loadManagerAllOrders(container) {
             orders.forEach(o => {
                 const statusOptionsAll = [
                     { value: "pending", text: "Pending" },
-                    { value: "in_progress", text: "In Progress" },
                     { value: "completed", text: "Completed" },
-                    { value: "failed", text: "Failed" },
                     { value: "cancelled", text: "Cancelled" }
                 ];
                 
@@ -616,7 +612,7 @@ async function loadManagerSupplyOrders(container) {
     container.innerHTML = `
         <div class="crud-form"><h3>Додати замовлення поставки (від імені Менеджера)</h3><form id="form-create-supply">
             <div class="form-group"><label>Постачальник</label><select id="sup-supplier" required>${AppCache.suppliers.map(s => `<option value="${s.supplier_id}">${s.name}</option>`).join('')}</select></div>
-            <div class="form-group"><label>Квітка</label><select id="sup-flower" required>${AppCache.flowers.map(f => `<option value="${f.flower_id}">${f.name}</option>`).join('')}</select></div>
+            <div class="form-group"><label>Квітка</label><select id="sup-flower" required>${AppCache.flowers.map(f => `<option value="${f.flower_id}">${f.name} (${f.color || 'без кольору'})</option>`).join('')}</select></div>
             <div class="form-group"><label>Кількість</label><input type="number" id="sup-qty" required></div>
             <div class="form-group"><label>Ціна (загальна)</label><input type="number" id="sup-price" step="0.01" required></div>
             <div class="form-group"><label>Дата замовлення</label><input type="date" id="sup-order-date" required></div>
@@ -625,6 +621,22 @@ async function loadManagerSupplyOrders(container) {
         <div class="filters"><label>Фільтр:</label><select id="supply-status-filter"><option value="">Всі</option><option value="pending">Очікуються</option><option value="delivered">Доставлені</option></select></div>
         <div id="supply-orders-table"></div>`;
     const tableContainer = document.getElementById("supply-orders-table");
+
+    const orderDateInput = document.getElementById("sup-order-date");
+    const deliveryDateInput = document.getElementById("sup-delivery-date");
+
+    // Блокуємо вибір дати поставки, яка раніше дати замовлення
+    if (orderDateInput && deliveryDateInput) {
+        orderDateInput.addEventListener("change", (e) => {
+            deliveryDateInput.min = e.target.value;
+            
+            // Якщо поточна дата поставки менша за нову дату замовлення -> скидаємо її на дату замовлення
+            if (deliveryDateInput.value && deliveryDateInput.value < e.target.value) {
+                deliveryDateInput.value = e.target.value;
+            }
+        });
+    }
+
     const fetchAndRenderSupplies = async (status = "") => {
         tableContainer.innerHTML = "<p>Завантаження поставок...</p>";
         try {
@@ -661,13 +673,21 @@ async function deleteSupplyOrder(id) {
 // --- Менеджер: Вкладка "Доставки" (CRUD) ---
 async function loadManagerAllDeliveries(container) {
     const pendingOrders = AppCache.pending_orders || [];
+    // Фільтруємо співробітників, залишаємо тільки кур'єрів
     const couriers = AppCache.employees.filter(e => e.role === 'courier');
     
+    // Мапа для швидкого пошуку дати замовлення при створенні нового
+    const ordersMap = {};
+    pendingOrders.forEach(o => ordersMap[o.order_id] = o.order_date);
+
+    // Генеруємо опції для форми створення
     const orderOptions = pendingOrders
-        .map(o => `<option value="${o.order_id}">ID ${o.order_id} (${o.customer_name}, ${o.flower_name})</option>`)
+        .map(o => `<option value="${o.order_id}">ID ${o.order_id} (${o.customer_name})</option>`)
         .join('');
+    
+    // Генеруємо опції для вибору кур'єра (для форми створення)
     const courierOptions = couriers
-        .map(c => `<option value="${c.employee_id}">${c.name} (ID: ${c.employee_id})</option>`)
+        .map(c => `<option value="${c.employee_id}">${c.name}</option>`)
         .join('');
 
     container.innerHTML = `
@@ -675,15 +695,18 @@ async function loadManagerAllDeliveries(container) {
             <h3>Призначити доставку (Створити)</h3>
             <form id="form-create-delivery">
                 <div class="form-group">
-                    <label for="del-order">Замовлення (тільки зі статусом 'pending')</label>
-                    <select id="del-order" required>${orderOptions}</select>
+                    <label>Замовлення</label>
+                    <select id="del-order" required>
+                        <option value="" disabled selected>Оберіть замовлення...</option>
+                        ${orderOptions}
+                    </select>
                 </div>
                 <div class="form-group">
-                    <label for="del-courier">Кур'єр (тільки з роллю 'courier')</label>
+                    <label>Кур'єр</label>
                     <select id="del-courier" required>${courierOptions}</select>
                 </div>
                 <div class="form-group">
-                    <label for="del-date">Дата доставки</label>
+                    <label>Дата доставки</label>
                     <input type="date" id="del-date" required>
                 </div>
                 <button type="submit">Призначити</button>
@@ -692,7 +715,7 @@ async function loadManagerAllDeliveries(container) {
         </div>
     
         <div class="filters">
-            <label>Фільтр по статусу:</label>
+            <label>Фільтр:</label>
             <select id="delivery-status-filter">
                 <option value="">Всі</option>
                 <option value="in_transit">В дорозі</option>
@@ -704,50 +727,87 @@ async function loadManagerAllDeliveries(container) {
     `;
     
     const tableContainer = document.getElementById("all-deliveries-table");
-    
+
+    // --- ЛОГІКА ДЛЯ ФОРМИ СТВОРЕННЯ ---
+    const orderSelect = document.getElementById("del-order");
+    const dateInput = document.getElementById("del-date");
+
+    if (orderSelect && dateInput) {
+        orderSelect.addEventListener("change", (e) => {
+            const date = ordersMap[e.target.value];
+            if (date) {
+                dateInput.min = date; // Блокуємо минуле
+                if (dateInput.value && dateInput.value < date) dateInput.value = date;
+            }
+        });
+    }
+
+    // --- ФУНКЦІЯ РЕНДЕРИНГУ ТАБЛИЦІ ---
     const fetchAndRenderDeliveries = async (status = "") => {
-        tableContainer.innerHTML = "<p>Завантаження всіх доставок...</p>";
+        tableContainer.innerHTML = "<p>Завантаження...</p>";
         try {
             const tasks = await apiCall(`/delivery/all?status=${status}`); 
             if (tasks.length === 0) {
-                tableContainer.innerHTML = "<h3>Всі доставки</h3><p>Доставок не знайдено.</p>";
+                tableContainer.innerHTML = "<h3>Всі доставки</h3><p>Список порожній.</p>";
                 return;
             }
+            
             let table = `<h3>Всі доставки</h3><table><tr>
-                <th>ID Дост.</th><th>ID Замовл.</th><th>Дата</th><th>Кур'єр</th>
-                <th>Клієнт</th><th>Адреса</th><th>Статус</th><th>Дії</th>
+                <th>ID</th><th>Замовл.</th><th>Дата доставки</th><th>Кур'єр</th>
+                <th>Клієнт</th><th>Статус</th><th>Дії</th>
             </tr>`;
             
             tasks.forEach(task => {
-                const courierSelect = couriers.map(c => `<option value="${c.employee_id}" ${c.employee_id == task.employee_id ? 'selected' : ''}>${c.name}</option>`).join('');
-                const statusSelect = ['in_transit', 'delivered', 'failed'].map(s => `<option value="${s}" ${s == task.status ? 'selected' : ''}>${s}</option>`).join('');
+                // 1. ВИПРАВЛЕННЯ КУР'ЄРА: Генеруємо список для КОЖНОГО рядка окремо
+                // Використовуємо String(), щоб точно порівняти "5" і 5
+                const courierSelect = couriers.map(c => {
+                    const isSelected = String(c.employee_id) === String(task.employee_id);
+                    return `<option value="${c.employee_id}" ${isSelected ? 'selected' : ''}>${c.name}</option>`;
+                }).join('');
+
+                // 2. СТАТУСИ
+                const statusSelect = ['in_transit', 'delivered', 'failed'].map(s => 
+                    `<option value="${s}" ${s === task.status ? 'selected' : ''}>${s}</option>`
+                ).join('');
                 
+                // 3. ДАТА: Додаємо min="${task.order_date}"
+                // Тепер у таблиці не можна вибрати дату раніше дати замовлення
                 table += `
                     <tr id="delivery-row-${task.delivery_id}">
                         <td>${task.delivery_id}</td>
-                        <td>${task.order_id}</td>
-                        <td><input type="date" value="${task.delivery_date}" onchange="updateDelivery(${task.delivery_id}, 'delivery_date', this.value)"></td>
-                        <td><select onchange="updateDelivery(${task.delivery_id}, 'employee_id', this.value)">${courierSelect}</select></td>
-                        <td>${task.customer_name}</td>
-                        <td>${task.customer_address}</td>
-                        <td><select onchange="updateDelivery(${task.delivery_id}, 'status', this.value)">${statusSelect}</select></td>
+                        <td>ID ${task.order_id} <br><small>(від ${task.order_date})</small></td>
+                        <td>
+                            <input type="date" 
+                                   value="${task.delivery_date}" 
+                                   min="${task.order_date}" 
+                                   onchange="updateDelivery(${task.delivery_id}, 'delivery_date', this.value)">
+                        </td>
+                        <td>
+                            <select onchange="updateDelivery(${task.delivery_id}, 'employee_id', this.value)">
+                                ${courierSelect}
+                            </select>
+                        </td>
+                        <td>${task.customer_name}<br><small>${task.customer_address}</small></td>
+                        <td>
+                            <select onchange="updateDelivery(${task.delivery_id}, 'status', this.value)">
+                                ${statusSelect}
+                            </select>
+                        </td>
                         <td><button class="button-danger" onclick="deleteDelivery(${task.delivery_id})">Видалити</button></td>
                     </tr>
                 `;
             });
-            tableContainer.innerHTML = table + "</table><p class='note'>Оновлення дати, кур'єра або статусу відбувається автоматично.</p>";
+            tableContainer.innerHTML = table + "</table>";
         } catch (e) {
             tableContainer.innerHTML = `<p class="error">${e.message}</p>`;
         }
     };
     
-    document.getElementById("delivery-status-filter").addEventListener("change", (e) => {
-        fetchAndRenderDeliveries(e.target.value);
-    });
+    document.getElementById("delivery-status-filter").addEventListener("change", (e) => fetchAndRenderDeliveries(e.target.value));
 
+    // Обробник форми створення (залишається тим самим, скорочено для ясності)
     document.getElementById("form-create-delivery").addEventListener("submit", async (e) => {
         e.preventDefault();
-        const resultDiv = document.getElementById("create-delivery-result");
         const data = {
             order_id: parseInt(document.getElementById("del-order").value),
             employee_id: parseInt(document.getElementById("del-courier").value),
@@ -755,15 +815,40 @@ async function loadManagerAllDeliveries(container) {
         };
         try {
             await apiCall("/delivery", "POST", data);
-            resultDiv.innerHTML = `<p class="success">Доставку призначено! Статус 'in_transit'.</p>`;
-            AppCache.pending_orders = await apiCall("/orders?status=pending");
-            loadManagerAllDeliveries(container);
-        } catch (error) {
-            resultDiv.innerHTML = `<p class="error">Помилка: ${error.message}</p>`;
-        }
+            alert("Доставку призначено!");
+            AppCache.pending_orders = await apiCall("/orders?status=pending"); // Оновити кеш
+            loadManagerAllDeliveries(container); // Перезавантажити сторінку
+        } catch (error) { alert(error.message); }
     });
 
     fetchAndRenderDeliveries();
+}
+
+async function updateDelivery(id, field, value) {
+    const body = {};
+    body[field] = value;
+    if (field === 'employee_id' || field === 'order_id') {
+        body[field] = parseInt(value);
+    }
+    
+    try {
+        await apiCall(`/delivery/${id}`, "PUT", body);
+        const row = document.getElementById(`delivery-row-${id}`);
+        row.style.backgroundColor = "#e0f0e9";
+        setTimeout(() => { row.style.backgroundColor = ""; }, 1000);
+        if(field === 'status') {
+            // Якщо статус змінився, можливо треба оновити і вкладку замовлень, але тут просто ререндеримо поточну
+             // loadManagerAllOrders(document.getElementById("tab-orders")); // Це викликало б помилку, якщо ми не на тій вкладці
+        }
+    } catch(e) {
+        alert(`Помилка оновлення: ${e.message}`);
+        // Якщо бекенд відхилив дату (бо вона в минулому), треба повернути старе значення.
+        // Найпростіше — перезавантажити таблицю.
+        const filterVal = document.getElementById("delivery-status-filter").value;
+        // Тут ми не маємо доступу до fetchAndRenderDeliveries напряму, бо вона всередині loadManagerAllDeliveries.
+        // Тому просто перезавантажуємо всю вкладку
+        // loadManagerAllDeliveries(document.getElementById("tab-deliveries")); 
+    }
 }
 
 async function updateDelivery(id, field, value) {
@@ -803,7 +888,7 @@ async function loadManagerPlanting(container) {
     container.innerHTML = "<p>Завантаження даних про посадки...</p>";
     try {
         const [plantings, flowers] = await Promise.all([apiCall("/planting"), apiCall("/flowers")]);
-        let flowersOptions = flowers.map(f => `<option value="${f.flower_id}">${f.name}</option>`).join('');
+        let flowersOptions = flowers.map(f => `<option value="${f.flower_id}">${f.name} (${f.color || 'без кольору'})</option>`).join('');
         let html = `<div class="crud-form"><h3>Додати нову посадку</h3><form id="form-create-planting">
                     <div class="form-group"><label>Квітка</label><select id="plant-flower" required>${flowersOptions}</select></div>
                     <div class="form-group"><label>Кількість</label><input type="number" id="plant-qty" required></div>
@@ -815,6 +900,20 @@ async function loadManagerPlanting(container) {
                     <h3>Поточні посадки</h3><div id="planting-table-container"></div>`;
         container.innerHTML = html;
         renderPlantingTable(document.getElementById("planting-table-container"), plantings, 'manager');
+
+        const plantDateInput = document.getElementById("plant-date");
+        const cutDateInput = document.getElementById("plant-cut-date");
+
+        // 1. При зміні дати посадки -> блокуємо минулі дати для зрізу
+        plantDateInput.addEventListener("change", (e) => {
+            cutDateInput.min = e.target.value;
+            
+            // Якщо вибрана дата зрізу стала меншою за нову дату посадки - виправляємо
+            if (cutDateInput.value && cutDateInput.value < e.target.value) {
+                cutDateInput.value = e.target.value;
+            }
+        });
+
         document.getElementById("form-create-planting").addEventListener("submit", async (e) => {
             e.preventDefault();
             const data = { flower_id: parseInt(document.getElementById("plant-flower").value), quantity: parseInt(document.getElementById("plant-qty").value), method: document.getElementById("plant-method").value, status: document.getElementById("plant-status").value, planting_date: document.getElementById("plant-date").value, expected_cut_date: document.getElementById("plant-cut-date").value };
@@ -958,7 +1057,7 @@ async function loadSupplierSupplyOrders(container) {
     
     // Потрібен список квітів з кешу
     const flowersOptions = AppCache.flowers
-        .map(f => `<option value="${f.flower_id}">${f.name}</option>`)
+        .map(f => `<option value="${f.flower_id}">${f.name} (${f.color || 'без кольору'})</option>`)
         .join('');
 
     container.innerHTML = `
@@ -976,6 +1075,23 @@ async function loadSupplierSupplyOrders(container) {
         </div>
         <p class="note">Менеджер перегляне цей запит на вкладці "Поставки".</p>
     `;
+
+    const orderDateInput = document.getElementById("sup-order-date");
+    const deliveryDateInput = document.getElementById("sup-delivery-date");
+
+    // 1. При зміні дати замовлення -> оновлюємо мінімум для доставки
+    orderDateInput.addEventListener("change", (e) => {
+        deliveryDateInput.min = e.target.value;
+        
+        // Якщо поточна вибрана дата доставки менша за нову дату замовлення - скидаємо її
+        if (deliveryDateInput.value && deliveryDateInput.value < e.target.value) {
+            deliveryDateInput.value = e.target.value;
+        }
+    });
+
+    // 2. (Опціонально) Встановлюємо сьогоднішню дату як мінімум для замовлення
+    const today = new Date().toISOString().split('T')[0];
+    orderDateInput.min = today;
 
     document.getElementById("form-create-supply-supplier").addEventListener("submit", async (e) => {
         e.preventDefault();

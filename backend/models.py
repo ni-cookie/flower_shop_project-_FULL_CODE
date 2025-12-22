@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from typing import Optional, List
 from datetime import date
 
@@ -108,6 +108,12 @@ class PlantingCreate(BaseModel):
     planting_date: date
     expected_cut_date: date
     status: str = Field(..., pattern=r"^(planted|sprouts|growing|ready_to_cut|cut)$")
+
+    @model_validator(mode='after')
+    def check_dates(self):
+        if self.expected_cut_date < self.planting_date:
+            raise ValueError('Дата зрізу не може бути раніше дати посадки!')
+        return self
     
 class PlantingStatusUpdate(BaseModel):
     status: str = Field(..., pattern=r"^(planted|sprouts|growing|ready_to_cut|cut)$")
@@ -189,6 +195,9 @@ class DeliveryTask(BaseModel):
     items_summary: Optional[str] = None
     total_price: Optional[float] = 0.0
 
+    order_date: date               # Потрібно для обмеження календаря (min="...")
+    employee_id: Optional[int] = None # Потрібно для вибору кур'єра в <select>
+
 class DeliveryCreate(BaseModel):
     order_id: int
     employee_id: int # ID кур'єра
@@ -223,6 +232,12 @@ class SupplyOrderCreate(BaseModel):
     price: float = Field(..., gt=0)
     order_date: date
     delivery_date: date
+
+    @model_validator(mode='after')
+    def check_dates(self):
+        if self.delivery_date < self.order_date:
+            raise ValueError('Дата поставки не може бути раніше дати замовлення!')
+        return self
     
 # --- Моделі для VIEW (з Лабораторної 4) (без змін) ---
 class PopularFlower(BaseModel):

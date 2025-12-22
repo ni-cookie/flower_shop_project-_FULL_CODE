@@ -34,6 +34,36 @@ app.add_middleware(
 #     access_token = auth.create_access_token(data=token_data)
 #     return {"access_token": access_token, "token_type": "bearer"}
 
+# Функція-помічник для створення юзера в БД Postgres
+def create_postgres_user(cursor, username, password, role_group, is_manager=False):
+    """Створює фізичного користувача в БД Postgres."""
+    
+    if is_manager:
+        # Если это менеджер, даем ему CREATEROLE
+        # SQL: CREATE USER "..." WITH PASSWORD '...' CREATEROLE IN ROLE manager_role;
+        cursor.execute(sql.SQL("CREATE USER {} WITH PASSWORD %s CREATEROLE IN ROLE {};").format(
+            sql.Identifier(username),
+            sql.Identifier(role_group)
+        ), (password,))
+        
+        # Даем право управлять ролями (чтобы он мог назначать/снимать роли)
+        # GRANT manager_role TO "..." WITH ADMIN OPTION;
+        cursor.execute(sql.SQL("GRANT {} TO {} WITH ADMIN OPTION;").format(
+            sql.Identifier(role_group),
+            sql.Identifier(username)
+        ))
+    else:
+        # Обычный пользователь
+        cursor.execute(sql.SQL("CREATE USER {} WITH PASSWORD %s IN ROLE {};").format(
+            sql.Identifier(username),
+            sql.Identifier(role_group)
+        ), (password,))
+
+    # Всем даем право подключаться
+    cursor.execute(sql.SQL("GRANT CONNECT ON DATABASE flowerdb TO {};").format(
+        sql.Identifier(username)
+    ))
+
 @app.get("/users/me", response_model=models.User)
 async def read_users_me(current_user: models.UserInDB = Depends(auth.get_current_user)):
     return current_user
@@ -211,40 +241,67 @@ def get_my_delivery_tasks(current_user: models.UserInDB = Depends(auth.get_curre
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Database error: {e}")
 
+# backend/main.py
+
 @app.patch("/delivery/{delivery_id}/status", response_model=models.DeliveryTask)
 def update_my_delivery_status(
     delivery_id: int, 
     update_data: models.DeliveryStatusUpdate, 
     current_user: models.UserInDB = Depends(auth.get_current_courier)
 ):
-    """(Кур'єр) Оновлює ТІЛЬКИ СВОЮ доставку."""
     try:
         with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
-                query = "UPDATE delivery SET status = %(status)s WHERE delivery_id = %(delivery_id)s AND employee_id = %(employee_id)s RETURNING *;"
+                # 1. Пробуем обновить статус доставки
+                # Если сработает триггер (букет не готов), тут вылетит ошибка
+                query = """
+                    UPDATE delivery 
+                    SET status = %(status)s 
+                    WHERE delivery_id = %(delivery_id)s AND employee_id = %(employee_id)s 
+                    RETURNING *;
+                """
                 params = {
-                    "status": update_data.status,
-                    "delivery_id": delivery_id,
+                    "status": update_data.status, 
+                    "delivery_id": delivery_id, 
                     "employee_id": current_user.employee_id
                 }
+                
                 cursor.execute(query, params)
                 updated_delivery = cursor.fetchone()
                 
-                if not updated_delivery: 
-                    raise HTTPException(status_code=404, detail="Task not found or not assigned to you")
+                if not updated_delivery:
+                    raise HTTPException(status_code=404, detail="Task not found or not assigned")
                 
-                # (ОНОВЛЕНО ЛОГІКУ) Статус 'failed' у кур'єра -> 'cancelled' у замовленні
-                order_status = 'completed' if update_data.status == 'delivered' else 'cancelled'
-                cursor.execute("UPDATE orders SET status = %s WHERE order_id = %s", (order_status, updated_delivery['order_id']))
+                # Примечание: Мы больше НЕ обновляем orders.status на 'completed',
+                # так как по вашей логике это уже должен был сделать Флорист.
+                # Если нужно обновлять на 'cancelled' при неудаче - можно оставить условие:
+                if update_data.status == 'failed':
+                     cursor.execute("UPDATE orders SET status = 'cancelled' WHERE order_id = %s", (updated_delivery['order_id'],))
+
                 conn.commit()
 
-                cursor.execute("SELECT c.name as customer_name, c.address as customer_address, c.phone as customer_phone, e.name as courier_name FROM orders o JOIN customers c ON o.customer_id = c.customer_id LEFT JOIN delivery d ON o.order_id = d.order_id LEFT JOIN employees e ON d.employee_id = e.employee_id WHERE o.order_id = %s", (updated_delivery['order_id'],))
-                customer_data = cursor.fetchone()
-                return {**updated_delivery, **customer_data}
-    except Exception as e:
-        conn.rollback()
-        raise HTTPException(status_code=500, detail=f"Database error: {e}")
+                # 2. Возвращаем расширенные данные для фронтенда
+                cursor.execute("""
+                    SELECT c.name as customer_name, c.address as customer_address, 
+                           c.phone as customer_phone, e.name as courier_name 
+                    FROM orders o 
+                    JOIN customers c ON o.customer_id = c.customer_id 
+                    LEFT JOIN delivery d ON o.order_id = d.order_id 
+                    LEFT JOIN employees e ON d.employee_id = e.employee_id 
+                    WHERE o.order_id = %s
+                """, (updated_delivery['order_id'],))
+                
+                return {**updated_delivery, **cursor.fetchone()}
 
+    except psycopg2.Error as e:
+        error_msg = str(e)
+        # Ищем ключевую фразу из SQL ошибки
+        if "Помилка доставки" in error_msg: 
+             # Выводим пользователю понятное сообщение
+            raise HTTPException(status_code=400, detail="Неможливо завершити доставку: Букет ще не зібраний або замовлення скасовано!")
+        
+        raise HTTPException(status_code=500, detail=f"Database error: {e}")
+    
 # ===============================================
 # === ЕНДПОІНТИ ТІЛЬКИ ДЛЯ МЕНЕДЖЕРА
 # ===============================================
@@ -330,7 +387,7 @@ def get_all_orders(status: Optional[str] = None, current_user: models.UserInDB =
             
             # === ДОДАЙТЕ ЦЮ ПАУЗУ ===
             print(f"⏳ DEMO: З'єднання тримається відкритим для {current_user.username}...")
-            time.sleep(10)  # Чекаємо 10 секунд перед виконанням
+            time.sleep(1)  # Чекаємо 10 секунд перед виконанням
             # ========================
 
             with get_db_cursor(conn) as cursor:
@@ -560,15 +617,37 @@ def create_supply_order_by_supplier(
 # --- CRUD: Доставки (без змін) ---
 @app.get("/delivery/all", response_model=List[models.DeliveryTask])
 def get_all_delivery_tasks(status: Optional[str] = None, current_user: models.UserInDB = Depends(auth.get_current_manager)):
-    query = sql.SQL("SELECT d.delivery_id, d.order_id, d.delivery_date, d.status, c.name as customer_name, c.address as customer_address, c.phone as customer_phone, e.name as courier_name FROM delivery d JOIN orders o ON d.order_id = o.order_id JOIN customers c ON o.customer_id = c.customer_id LEFT JOIN employees e ON d.employee_id = e.employee_id {where_clause} ORDER BY d.delivery_date DESC;")
+    # ДОДАНО: d.employee_id (щоб знати ID кур'єра) та o.order_date (щоб знати мінімальну дату)
+    query = sql.SQL("""
+        SELECT 
+            d.delivery_id, 
+            d.order_id, 
+            d.employee_id, 
+            d.delivery_date, 
+            d.status, 
+            o.order_date, 
+            c.name as customer_name, 
+            c.address as customer_address, 
+            c.phone as customer_phone, 
+            e.name as courier_name 
+        FROM delivery d 
+        JOIN orders o ON d.order_id = o.order_id 
+        JOIN customers c ON o.customer_id = c.customer_id 
+        LEFT JOIN employees e ON d.employee_id = e.employee_id 
+        {where_clause} 
+        ORDER BY d.delivery_date DESC;
+    """)
+    
     where_clause = sql.SQL("WHERE d.status = %s") if status else sql.SQL("")
     params = [status] if status else []
+    
     try:
         with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
                 cursor.execute(query.format(where_clause=where_clause), params)
                 return cursor.fetchall()
-    except Exception as e: raise HTTPException(status_code=500, detail=f"Database error: {e}")
+    except Exception as e: 
+        raise HTTPException(status_code=500, detail=f"Database error: {e}")
 
 @app.post("/delivery", response_model=models.DeliveryTask)
 def create_delivery(
@@ -585,6 +664,15 @@ def create_delivery(
                     raise HTTPException(status_code=404, detail="Employee not found")
                 if employee['role'] != 'courier':
                     raise HTTPException(status_code=400, detail="This employee is not a courier")
+                
+                cursor.execute("SELECT order_date FROM orders WHERE order_id = %s", (data.order_id,))
+                order = cursor.fetchone()
+                if not order:
+                    raise HTTPException(status_code=404, detail="Order not found")
+                
+                # 2. ПЕРЕВІРКА: Дата доставки не може бути раніше дати замовлення
+                if data.delivery_date < order['order_date']:
+                    raise HTTPException(status_code=400, detail="Дата доставки не може бути раніше дати замовлення!")
                 
                 cursor.execute("SELECT 1 FROM delivery WHERE order_id = %s", (data.order_id,))
                 if cursor.fetchone():
@@ -886,101 +974,182 @@ def get_all_employees(current_user: models.UserInDB = Depends(auth.get_current_m
                 return cursor.fetchall()
     except Exception as e: raise HTTPException(status_code=500, detail=f"Database error: {e}")
 
-# Функція-помічник для створення юзера в БД Postgres
-def create_postgres_user(cursor, username, password, role_group):
-    """
-    Виконує SQL: CREATE USER "username" WITH PASSWORD 'password' IN ROLE role_group;
-    """
-    # 1. Створюємо користувача
-    # Використовуємо sql.SQL для безпечної підстановки імені ролі/юзера
-    cursor.execute(sql.SQL("CREATE USER {} WITH PASSWORD %s IN ROLE {};").format(
-        sql.Identifier(username),
-        sql.Identifier(role_group)
-    ), (password,))
-    
-    # 2. Даємо йому права на підключення
-    cursor.execute(sql.SQL("GRANT CONNECT ON DATABASE flowerdb TO {};").format(
-        sql.Identifier(username)
-    ))
-
 # --- ОНОВЛЕНИЙ ЕНДПОІНТ СТВОРЕННЯ ПРАЦІВНИКА ---
+# backend/main.py
+
 @app.post("/employees", response_model=models.Employee)
 def create_employee(
     employee_data: models.EmployeeCreate, 
-    # Тут ми поки використовуємо адмінське підключення, бо створює менеджер
-    current_user: models.UserInDB = Depends(auth.get_current_manager) 
+    current_user: models.UserInDB = Depends(auth.get_current_manager)
 ):
-    # Визначаємо групу прав в БД
-    db_role = f"{employee_data.role}_role" # напр. 'manager_role'
+    db_role = f"{employee_data.role}_role"
     
+    # Проверяем, создаем ли мы менеджера
+    is_new_user_manager = (employee_data.role == 'manager')
+
     try:
-        # Підключаємось як АДМІН (сервісний юзер), бо тільки він має CREATEROLE
-        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn: 
+        # 1. Створення користувача в Postgres (тільки адмін може)
+        # Используем соединение без параметров (db_admin_service), 
+        # или текущего менеджера (если у него уже есть права)
+        
+        # ВАЖНО: Если текущий менеджер имеет CREATEROLE, он может это сделать.
+        # Если нет - упадет ошибка. Поэтому лучше использовать сервисного админа для создания,
+        # либо убедиться, что current_user имеет права. 
+        # В нашей архитектуре лучше использовать сервисного админа (пустой get_db_connection), 
+        # так как это гарантирует успех.
+        
+        with get_db_connection() as admin_conn:  
+            with get_db_cursor(admin_conn) as cursor:
+                create_postgres_user(
+                    cursor, 
+                    employee_data.email, 
+                    employee_data.password, 
+                    db_role,
+                    is_manager=is_new_user_manager # <--- Передаем флаг
+                )
+                admin_conn.commit()
+
+        # 2. Вставка в employees (від імені поточного менеджера)
+        with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
-                # 1. Створюємо фізичного користувача в Postgres
-                create_postgres_user(cursor, employee_data.email, employee_data.password, db_role)
-                
-                # 2. Записуємо в таблицю employees (для відображення в адмінці)
-                # Зверніть увагу: ми більше не хешуємо пароль для таблиці, 
-                # бо Postgres сам зберігає його хеш. В таблицю можна записати NULL або 'DB_AUTH'
-                query = """
-                    INSERT INTO employees (name, role, phone, email, hashed_password) 
-                    VALUES (%(name)s, %(role)s, %(phone)s, %(email)s, 'DB_MANAGED') 
-                    RETURNING employee_id, name, role, phone, email;
-                """
-                cursor.execute(query, employee_data.dict(exclude={'password'}))
-                new_employee = cursor.fetchone()
+                cursor.execute(
+                    "INSERT INTO employees (name, role, phone, email, hashed_password) VALUES (%(name)s, %(role)s, %(phone)s, %(email)s, 'DB_MANAGED') RETURNING employee_id, name, role, phone, email;", 
+                    employee_data.dict(exclude={'password'})
+                )
+                new_emp = cursor.fetchone()
                 conn.commit()
-                return new_employee
+                return new_emp
+
     except Exception as e:
-        # Якщо помилка, треба спробувати видалити створеного юзера (rollback не скасовує CREATE USER в деяких версіях, але тут транзакція)
-        raise HTTPException(status_code=500, detail=f"Error creating user: {e}")
+        if "employees_email_key" in str(e): 
+            raise HTTPException(status_code=400, detail="Employee exists.")
+        if "already exists" in str(e):
+             raise HTTPException(status_code=400, detail="User already exists in Database.")
+             
+        raise HTTPException(status_code=500, detail=f"Database error: {e}")
 
 @app.put("/employees/{employee_id}", response_model=models.Employee)
 def update_employee(
-    employee_id: int,
-    employee_data: models.EmployeeUpdate,
+    employee_id: int, 
+    employee_data: models.EmployeeUpdate, 
     current_user: models.UserInDB = Depends(auth.get_current_manager)
 ):
     try:
+        # Підключаємось від імені поточного менеджера (у нього тепер є права CREATEROLE)
         with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
+                # 1. Отримуємо старі дані співробітника (щоб знати його email і стару роль)
                 cursor.execute("SELECT * FROM employees WHERE employee_id = %s", (employee_id,))
-                current = cursor.fetchone()
-                if not current:
+                current_employee = cursor.fetchone()
+                
+                if not current_employee:
                     raise HTTPException(status_code=404, detail="Employee not found")
 
-                update_fields = employee_data.dict(exclude_unset=True)
-                if not update_fields:
-                    return current
+                # 2. Якщо змінюється роль, міняємо права в Postgres
+                if employee_data.role is not None and employee_data.role != current_employee['role']:
+                    old_db_role = f"{current_employee['role']}_role" # напр. florist_role
+                    new_db_role = f"{employee_data.role}_role"       # напр. courier_role
+                    user_email = current_employee['email']            # Це логін юзера в БД
 
+                    # SQL: REVOKE old_role FROM "user@email";
+                    cursor.execute(
+                        sql.SQL("REVOKE {} FROM {}").format(
+                            sql.Identifier(old_db_role),
+                            sql.Identifier(user_email)
+                        )
+                    )
+                    
+                    # SQL: GRANT new_role TO "user@email";
+                    cursor.execute(
+                        sql.SQL("GRANT {} TO {}").format(
+                            sql.Identifier(new_db_role),
+                            sql.Identifier(user_email)
+                        )
+                    )
+
+                # 3. Оновлюємо дані в таблиці employees (стандартна логіка)
+                update_fields = employee_data.dict(exclude_unset=True)
+                
+                # Формуємо динамічний запит UPDATE
                 query = sql.SQL("UPDATE employees SET {fields} WHERE employee_id = %(employee_id)s RETURNING employee_id, name, role, phone, email;").format(
                     fields=sql.SQL(', ').join(
-                        sql.Composed([sql.Identifier(k), sql.SQL(" = "), sql.Placeholder(k)])
+                        sql.Composed([sql.Identifier(k), sql.SQL(" = "), sql.Placeholder(k)]) 
                         for k in update_fields.keys()
                     )
                 )
-                params = {**update_fields, "employee_id": employee_id}
-                cursor.execute(query, params)
-                updated = cursor.fetchone()
+                
+                cursor.execute(query, {**update_fields, "employee_id": employee_id})
+                updated_emp = cursor.fetchone()
+                
                 conn.commit()
-                return updated
-    except Exception as e:
-        conn.rollback()
-        raise HTTPException(status_code=500, detail=f"Database error: {e}")
+                return updated_emp
 
+    except Exception as e:
+        # Ловимо помилки (наприклад, якщо менеджер намагається дати неіснуючу роль)
+        raise HTTPException(status_code=500, detail=f"Database error: {e}")
+    
 @app.delete("/employees/{employee_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_employee(employee_id: int, current_user: models.UserInDB = Depends(auth.get_current_manager)):
-    if employee_id == current_user.employee_id:
-        raise HTTPException(status_code=400, detail="Неможливо видалити самого себе.")
+def delete_employee(
+    employee_id: int, 
+    current_user: models.UserInDB = Depends(auth.get_current_manager)
+):
+    if employee_id == current_user.user_id: 
+        raise HTTPException(status_code=400, detail="Cannot delete self.")
+        
     try:
         with get_db_connection(username=current_user.username, password=current_user.db_password) as conn:
             with get_db_cursor(conn) as cursor:
+                # 1. Знаходимо email (це логін в БД)
+                cursor.execute("SELECT email FROM employees WHERE employee_id = %s", (employee_id,))
+                emp = cursor.fetchone()
+                
+                if not emp:
+                    raise HTTPException(status_code=404, detail="Employee not found")
+                
+                user_db_login = emp['email']
+
+                # 2. Очищаємо бізнес-дані (прибираємо посилання в таблицях)
                 cursor.execute("UPDATE delivery SET employee_id = NULL WHERE employee_id = %s", (employee_id,)) 
                 cursor.execute("DELETE FROM employees WHERE employee_id = %s", (employee_id,))
+                
+                # --- НОВЕ: 3. Відбираємо права в Postgres (Вирішення помилки) ---
+                
+                # Забираємо право підключатися до бази (саме це викликало вашу помилку)
+                cursor.execute(
+                    sql.SQL("REVOKE ALL PRIVILEGES ON DATABASE flowerdb FROM {}").format(
+                        sql.Identifier(user_db_login)
+                    )
+                )
+                
+                # Забираємо права на схему public (на всяк випадок)
+                cursor.execute(
+                    sql.SQL("REVOKE ALL PRIVILEGES ON SCHEMA public FROM {}").format(
+                        sql.Identifier(user_db_login)
+                    )
+                )
+                
+                # Відбираємо членство в ролях (менеджер, флорист і т.д.), хоча DROP USER зазвичай це робить сам,
+                # але явний REVOKE надійніший перед DROP.
+                # (Тут ми не знаємо точно, яка роль, тому покладаємось на DROP USER, який видалить членство в групах)
+
+                # 4. Тепер сміливо видаляємо користувача
+                cursor.execute(
+                    sql.SQL("DROP USER IF EXISTS {}").format(
+                        sql.Identifier(user_db_login)
+                    )
+                )
+
                 conn.commit()
                 return
+
     except Exception as e:
-        conn.rollback()
-        raise HTTPException(status_code=500, detail=f"Database error: {e.pgerror}")
+        # Обробка ситуації, коли користувач прямо зараз сидить на сайті
+        if "current session" in str(e):
+             raise HTTPException(status_code=400, detail="Неможливо видалити користувача: він зараз онлайн (має активну сесію).")
+        
+        # Якщо все одно є залежності (рідкісний випадок, якщо юзер створив свої таблиці)
+        if "depend on it" in str(e):
+             raise HTTPException(status_code=400, detail=f"Помилка залежностей Postgres. Користувач володіє об'єктами, які треба передати іншому власнику.")
+
+        raise HTTPException(status_code=500, detail=f"Database error: {e}")
     
